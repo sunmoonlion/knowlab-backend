@@ -69,9 +69,12 @@ from app.application.services.knowbot_workdraft import KnowbotWorkdraftService
 from app.application.services.method_drafts import (
     BindGapResolutionIn,
     CreateMethodDraftIn,
+    CreateMethodVariantIn,
     HandoffSeedIn,
+    InjectSharedSupplyIn,
     MethodDraftService,
     PatchMethodDraftIn,
+    RebindVariantsIn,
     SpawnGapChildIn,
 )
 from app.bootstrap.knowbots import (
@@ -1163,8 +1166,18 @@ async def slot_vocabulary(_: User) -> JSONResponse:
 
 
 @web_router.get("/method-drafts")
-async def list_method_drafts(principal: User, drafts: MethodDrafts) -> JSONResponse:
-    return _ok({"items": await drafts.list_drafts(principal.subject)})
+async def list_method_drafts(
+    principal: User,
+    drafts: MethodDrafts,
+    include_variants: bool = False,
+) -> JSONResponse:
+    return _ok(
+        {
+            "items": await drafts.list_drafts(
+                principal.subject, include_variants=include_variants
+            )
+        }
+    )
 
 
 @web_router.post("/method-drafts", status_code=201)
@@ -1240,6 +1253,37 @@ async def bind_method_draft_gap_resolution(
     drafts: MethodDrafts,
 ) -> JSONResponse:
     return _ok(await drafts.bind_gap_resolution(principal.subject, method_id, body))
+
+
+@web_router.post("/method-drafts/{method_id}/variants", status_code=201)
+async def create_method_variant_draft(
+    principal: User,
+    method_id: ItemId,
+    body: CreateMethodVariantIn,
+    drafts: MethodDrafts,
+    methods: FormalMethods,
+) -> JSONResponse:
+    return _ok(
+        await drafts.create_variant(
+            principal.subject, method_id, body, formal_methods=methods
+        ),
+        status_code=201,
+    )
+
+
+@web_router.post("/method-drafts/{method_id}/shared-supply")
+async def inject_method_draft_shared_supply(
+    principal: User,
+    method_id: ItemId,
+    body: InjectSharedSupplyIn,
+    drafts: MethodDrafts,
+    methods: FormalMethods,
+) -> JSONResponse:
+    return _ok(
+        await drafts.inject_shared_supply(
+            principal.subject, method_id, body, formal_methods=methods
+        )
+    )
 
 
 @web_router.get("/method-directory/shared-tools")
@@ -1375,6 +1419,36 @@ async def formal_version(
 ) -> JSONResponse:
     return _ok(
         method_version_view(await methods.get(principal.subject, method_id, version))
+    )
+
+
+@web_router.get("/method-units/{method_id}/variants")
+async def list_method_variants(
+    principal: User,
+    drafts: MethodDrafts,
+    method_id: ItemId,
+    version: Annotated[int | None, Query(ge=1, le=999999)] = None,
+) -> JSONResponse:
+    return _ok(
+        await drafts.list_variants(principal.subject, method_id, version=version)
+    )
+
+
+@web_router.post(
+    "/method-units/{method_id}/formal-versions/{version}/rebind-variants"
+)
+async def rebind_method_variants(
+    principal: User,
+    drafts: MethodDrafts,
+    methods: FormalMethods,
+    method_id: ItemId,
+    version: Annotated[int, Path(ge=1, le=999999)],
+    body: RebindVariantsIn,
+) -> JSONResponse:
+    return _ok(
+        await drafts.rebind_variants(
+            principal.subject, method_id, version, body, formal_methods=methods
+        )
     )
 
 

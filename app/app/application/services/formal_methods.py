@@ -30,11 +30,14 @@ from app.domain.knowbots.delivery import output_findings
 from app.domain.knowbots.formal_method import (
     FormalMethodDefinition,
     MethodRef,
+    MethodVariantBinding,
     Orchestration,
+    build_public_intake_mode,
     extract_public_contract,
 )
 from app.domain.knowbots.formal_method_admission import (
     CONTRACT,
+    GOVERNANCE_CHECKS,
     FormalMethodRegistrationResult,
     FormalMethodValidationReceipt,
     FormalMethodValidationRequest,
@@ -87,7 +90,7 @@ def _allow_private_internal_leaf(record: MethodVersionRecord) -> bool:
     return bool(
         isinstance(validation, dict)
         and validation.get("execution") is not None
-        and not validation.get("uncovered")
+        and GOVERNANCE_CHECKS <= set(validation.get("checks") or ())
     )
 
 
@@ -144,25 +147,21 @@ class FormalMethodService:
         admitted_definition(found)
         return found
 
-    async def list_for_self(self, owner: str, reference: MethodRef):
-        if self.market is None:
-            raise ServiceUnavailableError("KnowMart delivery is unavailable")
-        ref = reference.model_dump(mode="json")
-        async with self.repo.transaction():
-            record = await self.get(owner, str(reference.method_id), reference.version)
-            if reference.digest != record.digest:
-                raise ConcurrencyConflictError(
-                    "Frozen version changed", code="formal_listing_conflict"
-                )
-            receipt = FormalMethodValidationReceipt.model_validate(
-                record.provenance["validation"]
-            )
-            request = await self.workdrafts._request(owner, str(receipt.request_id))
-        review = await self.runtimes.formal_self_review(request.runtime, owner, ref)
+    async def _collect_self_review(
+        self, owner: str, rec: MethodVersionRecord, receipt, request
+    ) -> tuple[dict[str, Any], list[str], FormalMethodDefinition]:
+        ref_doc = {
+            "method_id": str(rec.method_id),
+            "version": rec.version,
+            "digest": rec.digest,
+        }
+        review = await self.runtimes.formal_self_review(
+            request.runtime, owner, ref_doc
+        )
         if (
             not isinstance(review, dict)
             or review.get("owner_subject") != owner
-            or review.get("reference") != ref
+            or review.get("reference") != ref_doc
             or type(review["reference"]["version"]) is not int
             or review.get("run_id") != str(receipt.run_id)
             or not isinstance(review.get("samples"), list)
@@ -186,26 +185,105 @@ class FormalMethodService:
             findings.update(
                 item["kind"] for item in output_findings(str(index), sample)
             )
-        declaration = record.definition["capability_declaration"]
-        public_contract = extract_public_contract(
-            FormalMethodDefinition.model_validate(record.definition)
-        ).model_dump(mode="json")
-        result = await self.market.formal_self_listing(
-            {
-                "owner_subject": owner,
-                "reference": ref,
-                "title": declaration["title"],
-                "purpose": declaration["purpose"],
-                "review_findings": sorted(findings),
-                "method_kind": implementation_kind(
-                    record.definition["procedure"]["kind"]
-                ),
-                "public_contract": public_contract,
-            }
+        defn = FormalMethodDefinition.model_validate(rec.definition)
+        return ref_doc, sorted(findings), defn
+
+    async def list_for_self(self, owner: str, reference: MethodRef):
+        if self.market is None:
+            raise ServiceUnavailableError("KnowMart delivery is unavailable")
+        requested_ref = reference.model_dump(mode="json")
+        async with self.repo.transaction():
+            record = await self.get(owner, str(reference.method_id), reference.version)
+            if reference.digest != record.digest:
+                raise ConcurrencyConflictError(
+                    "Frozen version changed", code="formal_listing_conflict"
+                )
+            raw_variant = record.provenance.get("variant")
+            if raw_variant is not None:
+                vb = MethodVariantBinding.model_validate(raw_variant)
+                parent_record = await self.get(
+                    owner, str(vb.variant_of.method_id), vb.variant_of.version
+                )
+                if parent_record.digest != vb.variant_of.digest:
+                    raise ConcurrencyConflictError(
+                        "Parent tool version changed", code="formal_listing_conflict"
+                    )
+            else:
+                parent_record = record
+            parent_receipt = FormalMethodValidationReceipt.model_validate(
+                parent_record.provenance["validation"]
+            )
+            parent_request = await self.workdrafts._request(
+                owner, str(parent_receipt.request_id)
+            )
+            variant_bundle: list[tuple[MethodVersionRecord, Any, Any]] = []
+            if parent_record.definition["procedure"]["kind"] == "direct":
+                for vr in await self.repo.list_variants_of_method(
+                    owner, parent_record.method_id, parent_record.version
+                ):
+                    admitted_definition(vr)
+                    v_rcpt = FormalMethodValidationReceipt.model_validate(
+                        vr.provenance["validation"]
+                    )
+                    v_req = await self.workdrafts._request(
+                        owner, str(v_rcpt.request_id)
+                    )
+                    variant_bundle.append((vr, v_rcpt, v_req))
+
+        parent_ref, parent_findings, parent_def = await self._collect_self_review(
+            owner, parent_record, parent_receipt, parent_request
         )
+        variant_payloads: list[dict[str, Any]] = []
+        intake_modes = []
+        for vr, v_rcpt, v_req in variant_bundle:
+            v_ref, v_findings, v_def = await self._collect_self_review(
+                owner, vr, v_rcpt, v_req
+            )
+            vb = MethodVariantBinding.model_validate(vr.provenance["variant"])
+            intake_modes.append(
+                build_public_intake_mode(
+                    MethodRef.model_validate(v_ref),
+                    v_def,
+                    variant_kind=vb.variant_kind,
+                    label=vb.label,
+                )
+            )
+            v_decl = vr.definition["capability_declaration"]
+            variant_payloads.append(
+                {
+                    "reference": v_ref,
+                    "title": v_decl["title"],
+                    "purpose": v_decl["purpose"],
+                    "review_findings": v_findings,
+                    "method_kind": "expert",
+                    "public_contract": extract_public_contract(v_def).model_dump(
+                        mode="json"
+                    ),
+                    "variant": vb.model_dump(mode="json"),
+                }
+            )
+
+        declaration = parent_record.definition["capability_declaration"]
+        public_contract = extract_public_contract(
+            parent_def, intake_modes=tuple(intake_modes)
+        ).model_dump(mode="json")
+        market_doc: dict[str, Any] = {
+            "owner_subject": owner,
+            "reference": parent_ref,
+            "title": declaration["title"],
+            "purpose": declaration["purpose"],
+            "review_findings": parent_findings,
+            "method_kind": implementation_kind(
+                parent_record.definition["procedure"]["kind"]
+            ),
+            "public_contract": public_contract,
+        }
+        if variant_payloads:
+            market_doc["variants"] = variant_payloads
+        result = await self.market.formal_self_listing(market_doc)
         if (
             not isinstance(result, dict)
-            or result.get("reference") != ref
+            or result.get("reference") != parent_ref
             or type(result["reference"]["version"]) is not int
             or result.get("scope") != "self"
             or result.get("status")
@@ -217,10 +295,29 @@ class FormalMethodService:
             listing_id = UUID(result["listing_id"])
         except ValueError as exc:
             raise BadGatewayError("Invalid KnowMart listing ID") from exc
+        if requested_ref != parent_ref:
+            matched_child = next(
+                (
+                    item
+                    for item in (result.get("variants") or ())
+                    if isinstance(item, dict) and item.get("reference") == requested_ref
+                ),
+                None,
+            )
+            if matched_child is not None and isinstance(
+                matched_child.get("listing_id"), str
+            ):
+                return {
+                    "listing_id": str(UUID(matched_child["listing_id"])),
+                    "parent_listing_id": str(listing_id),
+                    "scope": "self",
+                    "reference": requested_ref,
+                    "status": matched_child.get("status") or result["status"],
+                }
         return {
             "listing_id": str(listing_id),
             "scope": "self",
-            "reference": ref,
+            "reference": parent_ref,
             "status": result["status"],
         }
 
@@ -577,9 +674,10 @@ class FormalMethodService:
         if not 1 <= limit <= 100 or offset < 0:
             raise BadRequestError("Invalid method page", code="method_page")
         runtime, declaration = await self._incubation_basis(owner, request_id)
-        return await self.runtimes.method_skill_center_incubation_methods(
+        rows = await self.runtimes.method_skill_center_incubation_methods(
             runtime, owner, limit=limit, offset=offset, declaration=declaration
         )
+        return [row for row in rows if not (isinstance(row, dict) and row.get("variant"))]
 
     async def _registered(self, runtime: str, owner: str, reference: MethodRef) -> bool:
         raw = await self.runtimes.formal_method_registration(
@@ -727,8 +825,14 @@ class FormalMethodService:
                             raise ConcurrencyConflictError(
                                 "Method digest changed", code="method_integrity"
                             )
+                        if record.provenance.get("variant") is not None:
+                            raise BadRequestError(
+                                "Derived invocation variants cannot be referenced as orchestration steps",
+                                code="formal_variant_step_forbidden",
+                            )
                         child = admitted_definition(record, require_host=require_host)
                         owned.append(ref)
+                        is_variant = False
                     else:
                         if missing is not None:
                             missing.add(ref)
@@ -743,7 +847,8 @@ class FormalMethodService:
                             raise NotFoundError(
                                 "No such dependency", code="method_not_found"
                             )
-                    resolved[key] = FrozenMethod(ref, child)
+                        is_variant = False
+                    resolved[key] = FrozenMethod(ref, child, is_variant=is_variant)
                     await visit(child, depth + 1)
 
         await visit(definition, 0)
@@ -787,6 +892,7 @@ class FormalMethodService:
         if (
             current.method_id != method_id
             or canonical.digest() != draft.definition.digest()
+            or studio.variant != draft.variant
         ):
             raise BadRequestError(
                 "The method does not match the current studio draft",
@@ -813,7 +919,9 @@ class FormalMethodService:
                     str(exc), code="runtime_capability_gap"
                 ) from exc
         try:
-            compiled = compile_method(method_id, draft.definition, resolved)
+            compiled = compile_method(
+                method_id, draft.definition, resolved, variant=draft.variant
+            )
         except ValueError as exc:
             raise BadRequestError(str(exc), code="formal_method_invalid") from exc
         payload = FormalMethodValidationRequest(
@@ -968,6 +1076,11 @@ class FormalMethodService:
                     "definition": frozen.definition,
                     "source": frozen.provenance["source"],
                     "allowed_callers": frozen.provenance["allowed_callers"],
+                    **(
+                        {"variant": frozen.provenance["variant"]}
+                        if frozen.provenance.get("variant") is not None
+                        else {}
+                    ),
                 },
                 "validation": frozen.provenance["validation"],
                 "visibility": frozen.provenance["visibility"],
@@ -1103,10 +1216,20 @@ class FormalMethodService:
                     "Public candidates require runtime execution evidence",
                     code="formal_execution_required",
                 )
+            if payload.draft.variant is not None and receipt.execution is None:
+                raise BadRequestError(
+                    "Invocation variants require runtime execution evidence",
+                    code="formal_execution_required",
+                )
             provenance = {
                 **(
                     {"studio_draft": current.draft_contract}
                     if current.draft_contract
+                    else {}
+                ),
+                **(
+                    {"variant": payload.draft.variant.model_dump(mode="json")}
+                    if payload.draft.variant is not None
                     else {}
                 ),
                 "contract": CONTRACT,

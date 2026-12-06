@@ -1728,6 +1728,36 @@ class SqlKnowlabRepository:
             .values(parent_gap=null(), revision=KnowbotWorkdraft.revision + 1)
         )
 
+    async def restore_method_workdraft(
+        self,
+        workdraft_id: uuid.UUID,
+        *,
+        body: dict[str, Any],
+        sources: dict[str, Any],
+        revision: int,
+        draft_contract: dict[str, Any],
+    ) -> None:
+        updated = await self.session.execute(
+            update(KnowbotWorkdraft)
+            .where(
+                KnowbotWorkdraft.id == workdraft_id,
+                KnowbotWorkdraft.method_id.is_not(None),
+                KnowbotWorkdraft.draft_contract.is_(None),
+            )
+            .values(
+                body=body,
+                sources=sources,
+                revision=revision,
+                draft_contract=draft_contract,
+                htn_state=null(),
+                parent_gap=null(),
+            )
+        )
+        if cast(CursorResult[Any], updated).rowcount != 1:
+            raise ConcurrencyConflictError(
+                "Retired method draft conflict", code="workdraft_revision"
+            )
+
     async def create_method_workdraft(
         self,
         *,
@@ -2076,10 +2106,20 @@ class SqlKnowlabRepository:
                 .where(KnowbotMethod.owner_subject == owner_subject)
                 .where(
                     (
-                        func.coalesce(
-                            KnowbotMethodVersion.definition["contract"].as_string(), ""
+                        (
+                            func.coalesce(
+                                KnowbotMethodVersion.definition["contract"].as_string(),
+                                "",
+                            )
+                            == "knowlab/formal-method/v1"
                         )
-                        == "knowlab/formal-method/v1"
+                        & (
+                            KnowbotMethodVersion.provenance["variant"][
+                                "variant_of"
+                            ]["method_id"]
+                            .as_string()
+                            .is_(None)
+                        )
                     )
                     if formal_only
                     else (
@@ -2095,3 +2135,63 @@ class SqlKnowlabRepository:
             )
         ).mappings()
         return [dict(row) for row in rows]
+
+    async def list_variants_of_method(
+        self,
+        owner_subject: str,
+        parent_method_id: uuid.UUID,
+        parent_version: int | None = None,
+    ) -> Sequence[MethodVersionRecord]:
+        base_filter = [
+            KnowbotMethod.owner_subject == owner_subject,
+            KnowbotMethodVersion.provenance["variant"]["variant_of"][
+                "method_id"
+            ].as_string()
+            == str(parent_method_id),
+        ]
+        if parent_version is not None:
+            base_filter.append(
+                KnowbotMethodVersion.provenance["variant"]["variant_of"][
+                    "version"
+                ].as_integer()
+                == parent_version
+            )
+        latest = (
+            select(
+                KnowbotMethodVersion.method_id,
+                func.max(KnowbotMethodVersion.version).label("version"),
+            )
+            .join(KnowbotMethod, KnowbotMethod.id == KnowbotMethodVersion.method_id)
+            .where(*base_filter)
+            .group_by(KnowbotMethodVersion.method_id)
+            .subquery()
+        )
+        rows = (
+            await self.session.execute(
+                select(KnowbotMethodVersion, KnowbotMethod.owner_subject)
+                .join(KnowbotMethod, KnowbotMethod.id == KnowbotMethodVersion.method_id)
+                .join(
+                    latest,
+                    (KnowbotMethodVersion.method_id == latest.c.method_id)
+                    & (KnowbotMethodVersion.version == latest.c.version),
+                )
+                .order_by(
+                    KnowbotMethodVersion.created_at.asc(),
+                    KnowbotMethodVersion.method_id.asc(),
+                )
+            )
+        ).all()
+        return [
+            MethodVersionRecord(
+                method_id=row.method_id,
+                version=row.version,
+                owner_subject=owner,
+                digest=row.digest,
+                command_digest=row.command_digest,
+                definition=row.definition,
+                provenance=row.provenance,
+                source_workdraft_id=row.source_workdraft_id,
+                created_at=row.created_at,
+            )
+            for row, owner in rows
+        ]

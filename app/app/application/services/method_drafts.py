@@ -25,9 +25,13 @@ from app.application.services.knowbot_service import parse_id
 from app.domain.knowbots.formal_method import (
     ArchetypeId,
     ExpectedDeliverableSpec,
+    FormalMethodDefinition,
     MethodDraftV2,
     MethodRef,
+    MethodVariantBinding,
     Orchestration,
+    SupplyRecipeSpec,
+    ToolProcedure,
     ValidationRule,
     build_engineering_archetype,
     extract_public_contract,
@@ -36,6 +40,11 @@ from app.domain.knowbots.formal_method import (
 from app.domain.knowbots.formal_method_admission import (
     FormalMethodDraft,
     FormalMethodSource,
+)
+from app.domain.knowbots.formal_method_compiler import (
+    FrozenMethod,
+    inject_shared_supply_steps,
+    synthesize_variant_draft,
 )
 from app.domain.knowbots.workdraft import empty_body
 
@@ -129,6 +138,39 @@ class HandoffSeedIn(BaseModel):
     origin: dict[str, Any] | None = None
 
 
+class CreateMethodVariantIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    parent_version: int = Field(strict=True, ge=1)
+    variant_kind: Literal["direct", "supply"]
+    label: str = Field(min_length=1, max_length=200)
+    supply_recipe: SupplyRecipeSpec | None = None
+    applies_when: tuple[str, ...] | None = Field(default=None, max_length=30)
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    confirm_declaration: bool = False
+    variant_method_id: uuid.UUID | None = None
+    revision: int | None = Field(default=None, strict=True, ge=0)
+    runtime: str = Field(default="knowbench", min_length=1, max_length=32)
+
+
+class RebindVariantsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    from_version: int | None = Field(default=None, strict=True, ge=1)
+    runtime: str = Field(default="knowbench", min_length=1, max_length=32)
+
+
+class InjectSharedSupplyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: int = Field(strict=True, ge=0)
+    target_step_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
+    supply_recipe: SupplyRecipeSpec | None = None
+    source_variant_ref: MethodRef | None = None
+    shared_prefix: str = Field(default="shared_supply", min_length=1, max_length=32)
+    runtime: str = Field(default="knowbench", min_length=1, max_length=32)
+
+
 class MethodDraftService:
     """Author-controlled Five-Element draft service with structured C-L1 ledger."""
 
@@ -141,9 +183,13 @@ class MethodDraftService:
         self.repo = repo
         self.now = now
 
-    async def list_drafts(self, owner: str) -> list[dict[str, Any]]:
+    async def list_drafts(
+        self, owner: str, *, include_variants: bool = False
+    ) -> list[dict[str, Any]]:
         rows = await self.repo.list_method_workdrafts(owner)
-        out: list[dict[str, Any]] = []
+        top_items: list[dict[str, Any]] = []
+        variant_by_parent: dict[str, list[dict[str, Any]]] = {}
+        all_items: list[dict[str, Any]] = []
         for row in rows:
             if row.draft_contract is None or row.method_id is None:
                 continue
@@ -152,23 +198,35 @@ class MethodDraftService:
             except ValidationError:
                 continue
             state = project_contract_state(draft)
-            out.append(
-                {
-                    "method_id": str(row.method_id),
-                    "request_id": str(row.request_id) if row.request_id else None,
-                    "revision": row.revision,
-                    "archetype": draft.archetype_id,
-                    "method_kind": draft.method_kind,
-                    "title": draft.title,
-                    "purpose": draft.purpose,
-                    "ready_to_freeze": state["ready_to_freeze"],
-                    "parent_gap": row.parent_gap,
-                    "updated_at": row.updated_at.isoformat()
-                    if row.updated_at
-                    else None,
-                }
-            )
-        return out
+            item: dict[str, Any] = {
+                "method_id": str(row.method_id),
+                "request_id": str(row.request_id) if row.request_id else None,
+                "revision": row.revision,
+                "archetype": draft.archetype_id,
+                "method_kind": draft.method_kind,
+                "title": draft.title,
+                "purpose": draft.purpose,
+                "ready_to_freeze": state["ready_to_freeze"],
+                "parent_gap": row.parent_gap,
+                "updated_at": row.updated_at.isoformat()
+                if row.updated_at
+                else None,
+            }
+            if draft.variant is not None:
+                item["variant"] = draft.variant.model_dump(mode="json")
+                parent_mid = str(draft.variant.variant_of.method_id)
+                variant_by_parent.setdefault(parent_mid, []).append(item)
+                all_items.append(item)
+            else:
+                top_items.append(item)
+                all_items.append(item)
+        if include_variants:
+            return all_items
+        for top in top_items:
+            children = variant_by_parent.get(top["method_id"])
+            if children:
+                top["variant_drafts"] = children
+        return top_items
 
     async def get(self, owner: str, method_id: str) -> dict[str, Any]:
         mid = parse_id(method_id, "method")
@@ -362,8 +420,14 @@ class MethodDraftService:
                     "Method draft revision changed; reload before saving",
                     code="workdraft_revision",
                 )
+            prior_draft = MethodDraftV2.model_validate(current.draft_contract)
             raw_contract = dict(current.draft_contract)
             if body.draft_contract is not None:
+                if body.draft_contract.variant != prior_draft.variant:
+                    raise BadRequestError(
+                        "Variant binding cannot be added, removed or altered via generic patch",
+                        code="formal_method_invalid",
+                    )
                 raw_contract = body.draft_contract.model_dump(
                     mode="json", by_alias=True
                 )
@@ -630,6 +694,11 @@ class MethodDraftService:
                     "Child method version is not frozen by this author",
                     code="method_not_found",
                 )
+            if (frozen_child.provenance or {}).get("variant") is not None:
+                raise BadRequestError(
+                    "Derived invocation variants cannot be referenced as orchestration steps",
+                    code="formal_variant_step_forbidden",
+                )
             parent_draft = MethodDraftV2.model_validate(parent.draft_contract)
             if not isinstance(parent_draft.procedure, Orchestration):
                 raise BadRequestError(
@@ -806,6 +875,570 @@ class MethodDraftService:
             }
         return sources
 
+    async def _resolve_supply_providers(
+        self,
+        owner: str,
+        recipes: list[SupplyRecipeSpec],
+        *,
+        formal_methods: Any = None,
+        runtime: str = "knowbench",
+    ) -> dict[tuple[uuid.UUID, int], FrozenMethod]:
+        from app.application.services.formal_methods import admitted_definition
+
+        provider_refs = {
+            spec.provider for recipe in recipes for spec in recipe.supply_steps
+        }
+        if not provider_refs:
+            return {}
+        resolved: dict[tuple[uuid.UUID, int], FrozenMethod] = {}
+        missing_shared: list[MethodRef] = []
+        async with self.repo.transaction():
+            for ref in sorted(
+                provider_refs, key=lambda r: (str(r.method_id), r.version)
+            ):
+                rec = await self.repo.method_version(ref.method_id, ref.version)
+                if rec is not None and rec.owner_subject == owner:
+                    if rec.digest != ref.digest:
+                        raise ConcurrencyConflictError(
+                            "Supply provider digest changed", code="method_integrity"
+                        )
+                    if (rec.provenance or {}).get("variant") is not None:
+                        raise BadRequestError(
+                            "A derived invocation variant cannot act as a supply provider",
+                            code="formal_variant_step_forbidden",
+                        )
+                    defn = admitted_definition(rec)
+                    resolved[(ref.method_id, ref.version)] = FrozenMethod(
+                        ref, defn, is_variant=False
+                    )
+                else:
+                    if (
+                        rec is not None
+                        and (rec.provenance or {}).get("visibility") == "private"
+                    ):
+                        raise BadRequestError(
+                            f"Supply provider {ref.method_id}@{ref.version} is a private method owned by another author",
+                            code="supply_provider_unauthorized",
+                        )
+                    missing_shared.append(ref)
+        for ref in missing_shared:
+            if formal_methods is None:
+                raise BadRequestError(
+                    f"Author lacks incubation reference rights for supply provider {ref.method_id}@{ref.version}",
+                    code="supply_provider_unauthorized",
+                )
+            page = await formal_methods._shared_tools(runtime, owner, reference=ref)
+            if not page["items"] or not page["items"][0]["selected"]:
+                raise BadRequestError(
+                    f"Author lacks incubation reference rights for supply provider {ref.method_id}@{ref.version}",
+                    code="supply_provider_unauthorized",
+                )
+            defn = FormalMethodDefinition.model_validate(
+                page["items"][0]["definition"]
+            )
+            resolved[(ref.method_id, ref.version)] = FrozenMethod(
+                ref, defn, is_variant=False
+            )
+        return resolved
+
+    async def list_variants(
+        self, owner: str, parent_method_id: str, *, version: int | None = None
+    ) -> dict[str, Any]:
+        from app.application.services.knowbot_methods import method_version_view
+
+        pmid = parse_id(parent_method_id, "method")
+        async with self.repo.transaction():
+            have_owner = await self.repo.method_owner(pmid)
+            draft_row = await self.repo.get_method_workdraft(pmid)
+            if (have_owner is None or have_owner != owner) and (
+                draft_row is None or draft_row.owner_subject != owner
+            ):
+                raise NotFoundError("No such method", code="method_not_found")
+            frozen_rows = await self.repo.list_variants_of_method(
+                owner, pmid, version
+            )
+            workdraft_rows = await self.repo.list_method_workdrafts(owner)
+
+        draft_variants: list[dict[str, Any]] = []
+        for row in workdraft_rows:
+            if row.draft_contract is None or row.method_id is None:
+                continue
+            try:
+                draft = MethodDraftV2.model_validate(row.draft_contract)
+            except ValidationError:
+                continue
+            if draft.variant is None or draft.variant.variant_of.method_id != pmid:
+                continue
+            if version is not None and draft.variant.variant_of.version != version:
+                continue
+            state = project_contract_state(draft)
+            draft_variants.append(
+                {
+                    "method_id": str(row.method_id),
+                    "request_id": str(row.request_id) if row.request_id else None,
+                    "revision": row.revision,
+                    "title": draft.title,
+                    "purpose": draft.purpose,
+                    "variant": draft.variant.model_dump(mode="json"),
+                    "unconfirmed_paths": list(draft.unconfirmed_paths),
+                    "ready_to_freeze": state["ready_to_freeze"],
+                    "updated_at": row.updated_at.isoformat()
+                    if row.updated_at
+                    else None,
+                }
+            )
+        return {
+            "method_id": str(pmid),
+            "frozen_variants": [method_version_view(r) for r in frozen_rows],
+            "draft_variants": draft_variants,
+        }
+
+    async def create_variant(
+        self,
+        owner: str,
+        parent_method_id: str,
+        body: CreateMethodVariantIn,
+        *,
+        formal_methods: Any = None,
+    ) -> dict[str, Any]:
+        from app.application.services.formal_methods import admitted_definition
+
+        pmid = parse_id(parent_method_id, "method")
+        async with self.repo.transaction():
+            parent_rec = await self.repo.method_version(pmid, body.parent_version)
+            if parent_rec is None or parent_rec.owner_subject != owner:
+                raise NotFoundError("No such tool version", code="method_not_found")
+            if (parent_rec.provenance or {}).get("variant") is not None:
+                raise BadRequestError(
+                    "Derived invocation variants cannot spawn nested variants",
+                    code="formal_variant_step_forbidden",
+                )
+            parent_def = admitted_definition(parent_rec)
+            if not isinstance(parent_def.procedure, ToolProcedure):
+                raise BadRequestError(
+                    "Only pure tool methods can spawn invocation variants",
+                    code="formal_method_invalid",
+                )
+            parent_ref = MethodRef(
+                method_id=parent_rec.method_id,
+                version=parent_rec.version,
+                digest=parent_rec.digest,
+            )
+
+        providers = await self._resolve_supply_providers(
+            owner,
+            [body.supply_recipe] if body.supply_recipe else [],
+            formal_methods=formal_methods,
+            runtime=body.runtime,
+        )
+        vmid = body.variant_method_id or uuid.uuid4()
+        try:
+            draft = synthesize_variant_draft(
+                parent_ref,
+                parent_def,
+                variant_kind=body.variant_kind,
+                label=body.label,
+                supply_recipe=body.supply_recipe,
+                resolved_providers=providers,
+                applies_when=body.applies_when,
+                title=body.title,
+                confirm_declaration=body.confirm_declaration,
+                variant_method_id=vmid,
+            )
+        except ValueError as exc:
+            raise BadRequestError(str(exc), code="formal_method_invalid") from exc
+
+        digest_hex = hashlib.sha256(
+            _canonical_json(draft.model_dump(mode="json", by_alias=True)).encode()
+        ).hexdigest()[:32]
+        suggestion_ref = f"variant:{digest_hex}"
+
+        async with self.repo.transaction():
+            await self.repo.lock_method(vmid)
+            prior_owner = await self.repo.method_owner(vmid)
+            if prior_owner is not None and prior_owner != owner:
+                raise NotFoundError("No such method", code="method_not_found")
+            if prior_owner is None:
+                await self.repo.create_method(vmid, owner)
+            existing = await self.repo.get_method_workdraft(vmid, for_update=True)
+            if existing is not None and existing.draft_contract is not None:
+                if body.variant_method_id is None:
+                    raise ConcurrencyConflictError(
+                        "Variant method draft already exists", code="workdraft_revision"
+                    )
+                if body.revision is not None and existing.revision != body.revision:
+                    raise ConcurrencyConflictError(
+                        "Variant draft revision changed", code="workdraft_revision"
+                    )
+                prior_draft = MethodDraftV2.model_validate(existing.draft_contract)
+                if (
+                    prior_draft.variant is None
+                    or prior_draft.variant.variant_of.method_id != pmid
+                ):
+                    raise BadRequestError(
+                        "Target method draft does not belong to this parent tool",
+                        code="formal_method_invalid",
+                    )
+                next_body = self._project_runtime_body(
+                    existing.body, draft, source=None, allowed_callers=("host",)
+                )
+                sources = await self._record_provenance(
+                    existing,
+                    owner,
+                    draft,
+                    source=None,
+                    allowed_callers=("host",),
+                    kind="accept",
+                    suggestion_ref=suggestion_ref,
+                )
+                await self.repo.update_workdraft(
+                    existing.id,
+                    body=next_body,
+                    sources=sources,
+                    revision=existing.revision + 1,
+                    draft_contract=draft.model_dump(mode="json", by_alias=True),
+                )
+            elif existing is not None and existing.retired_studio_draft:
+                initial_body = self._project_runtime_body(
+                    empty_body(), draft, source=None, allowed_callers=("host",)
+                )
+                sources = await self._record_provenance(
+                    existing,
+                    owner,
+                    draft,
+                    source=None,
+                    allowed_callers=("host",),
+                    kind="accept",
+                    suggestion_ref=suggestion_ref,
+                )
+                await self.repo.restore_method_workdraft(
+                    existing.id,
+                    body=initial_body,
+                    sources=sources,
+                    revision=existing.revision + 1,
+                    draft_contract=draft.model_dump(mode="json", by_alias=True),
+                )
+            else:
+                initial_body = self._project_runtime_body(
+                    empty_body(), draft, source=None, allowed_callers=("host",)
+                )
+                current = await self.repo.create_method_workdraft(
+                    method_id=vmid,
+                    owner_subject=owner,
+                    body=initial_body,
+                    draft_contract=draft.model_dump(mode="json", by_alias=True),
+                )
+                sources = await self._record_provenance(
+                    current,
+                    owner,
+                    draft,
+                    source=None,
+                    allowed_callers=("host",),
+                    kind="accept",
+                    suggestion_ref=suggestion_ref,
+                )
+                await self.repo.update_workdraft(
+                    current.id,
+                    body=initial_body,
+                    sources=sources,
+                    revision=1,
+                    draft_contract=draft.model_dump(mode="json", by_alias=True),
+                )
+            saved = await self.repo.get_method_workdraft(vmid)
+            assert saved is not None
+        return await self._view(saved, draft)
+
+    async def rebind_variants(
+        self,
+        owner: str,
+        parent_method_id: str,
+        target_version: int,
+        body: RebindVariantsIn,
+        *,
+        formal_methods: Any = None,
+    ) -> dict[str, Any]:
+        from app.application.services.formal_methods import admitted_definition
+
+        pmid = parse_id(parent_method_id, "method")
+        source_ver = body.from_version or max(1, target_version - 1)
+        async with self.repo.transaction():
+            target_rec = await self.repo.method_version(pmid, target_version)
+            if target_rec is None or target_rec.owner_subject != owner:
+                raise NotFoundError("No such tool version", code="method_not_found")
+            if (target_rec.provenance or {}).get("variant") is not None:
+                raise BadRequestError(
+                    "Target version is a variant, not a parent tool",
+                    code="formal_method_invalid",
+                )
+            target_def = admitted_definition(target_rec)
+            if not isinstance(target_def.procedure, ToolProcedure):
+                raise BadRequestError(
+                    "Only pure tool methods support variant co-rebinding",
+                    code="formal_method_invalid",
+                )
+            target_ref = MethodRef(
+                method_id=target_rec.method_id,
+                version=target_rec.version,
+                digest=target_rec.digest,
+            )
+            prior_variants = list(
+                await self.repo.list_variants_of_method(owner, pmid, source_ver)
+            )
+
+        recipes = []
+        parsed_variants: list[tuple[Any, MethodVariantBinding, FormalMethodDefinition]] = []
+        for vr in prior_variants:
+            vb = MethodVariantBinding.model_validate(vr.provenance["variant"])
+            v_def = admitted_definition(vr)
+            if vb.supply_recipe is not None:
+                recipes.append(vb.supply_recipe)
+            parsed_variants.append((vr, vb, v_def))
+
+        providers = await self._resolve_supply_providers(
+            owner, recipes, formal_methods=formal_methods, runtime=body.runtime
+        )
+        rebound: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        for vr, vb, v_def in parsed_variants:
+            same_promises = (
+                target_def.capability_declaration.promises
+                == v_def.capability_declaration.promises
+            )
+            try:
+                draft = synthesize_variant_draft(
+                    target_ref,
+                    target_def,
+                    variant_kind=vb.variant_kind,
+                    label=vb.label,
+                    supply_recipe=vb.supply_recipe,
+                    resolved_providers=providers,
+                    applies_when=v_def.capability_declaration.applies_when,
+                    title=v_def.capability_declaration.title,
+                    confirm_declaration=same_promises,
+                    variant_method_id=vr.method_id,
+                )
+                if same_promises and not draft.unconfirmed_paths:
+                    draft = draft.model_copy(
+                        update={
+                            "purpose": v_def.capability_declaration.purpose,
+                            "excludes": v_def.capability_declaration.excludes,
+                            "validation_rules": v_def.how_to_validate,
+                        }
+                    )
+                    draft.to_definition()
+            except ValueError as exc:
+                skipped.append(
+                    {
+                        "variant_method_id": str(vr.method_id),
+                        "label": vb.label,
+                        "reason": str(exc),
+                    }
+                )
+                continue
+
+            digest_hex = hashlib.sha256(
+                _canonical_json(draft.model_dump(mode="json", by_alias=True)).encode()
+            ).hexdigest()[:32]
+            suggestion_ref = f"variant:{digest_hex}"
+
+            async with self.repo.transaction():
+                await self.repo.lock_method(vr.method_id)
+                existing = await self.repo.get_method_workdraft(
+                    vr.method_id, for_update=True
+                )
+                if existing is not None and existing.draft_contract is not None:
+                    next_body = self._project_runtime_body(
+                        existing.body, draft, source=None, allowed_callers=("host",)
+                    )
+                    sources = await self._record_provenance(
+                        existing,
+                        owner,
+                        draft,
+                        source=None,
+                        allowed_callers=("host",),
+                        kind="accept",
+                        suggestion_ref=suggestion_ref,
+                    )
+                    await self.repo.update_workdraft(
+                        existing.id,
+                        body=next_body,
+                        sources=sources,
+                        revision=existing.revision + 1,
+                        draft_contract=draft.model_dump(mode="json", by_alias=True),
+                    )
+                elif existing is not None and existing.retired_studio_draft:
+                    initial_body = self._project_runtime_body(
+                        empty_body(), draft, source=None, allowed_callers=("host",)
+                    )
+                    sources = await self._record_provenance(
+                        existing,
+                        owner,
+                        draft,
+                        source=None,
+                        allowed_callers=("host",),
+                        kind="accept",
+                        suggestion_ref=suggestion_ref,
+                    )
+                    await self.repo.restore_method_workdraft(
+                        existing.id,
+                        body=initial_body,
+                        sources=sources,
+                        revision=existing.revision + 1,
+                        draft_contract=draft.model_dump(mode="json", by_alias=True),
+                    )
+                else:
+                    initial_body = self._project_runtime_body(
+                        empty_body(), draft, source=None, allowed_callers=("host",)
+                    )
+                    current = await self.repo.create_method_workdraft(
+                        method_id=vr.method_id,
+                        owner_subject=owner,
+                        body=initial_body,
+                        draft_contract=draft.model_dump(mode="json", by_alias=True),
+                    )
+                    sources = await self._record_provenance(
+                        current,
+                        owner,
+                        draft,
+                        source=None,
+                        allowed_callers=("host",),
+                        kind="accept",
+                        suggestion_ref=suggestion_ref,
+                    )
+                    await self.repo.update_workdraft(
+                        current.id,
+                        body=initial_body,
+                        sources=sources,
+                        revision=1,
+                        draft_contract=draft.model_dump(mode="json", by_alias=True),
+                    )
+                saved = await self.repo.get_method_workdraft(vr.method_id)
+                assert saved is not None
+                next_ver = await self.repo.method_head(vr.method_id) + 1
+            view = await self._view(saved, draft)
+            rebound.append({**view, "next_version": next_ver})
+
+        return {
+            "parent_reference": target_ref.model_dump(mode="json"),
+            "from_version": source_ver,
+            "rebound": rebound,
+            "skipped": skipped,
+        }
+
+    async def inject_shared_supply(
+        self,
+        owner: str,
+        method_id: str,
+        body: InjectSharedSupplyIn,
+        *,
+        formal_methods: Any = None,
+    ) -> dict[str, Any]:
+        mid = parse_id(method_id, "method")
+        recipe = body.supply_recipe
+        if recipe is None and body.source_variant_ref is not None:
+            vref = body.source_variant_ref
+            async with self.repo.transaction():
+                vrec = await self.repo.method_version(vref.method_id, vref.version)
+                if vrec is None or vrec.digest != vref.digest:
+                    raise NotFoundError(
+                        "Source variant version not found", code="method_not_found"
+                    )
+                if (
+                    vrec.owner_subject != owner
+                    and (vrec.provenance or {}).get("visibility") == "private"
+                ):
+                    raise BadRequestError(
+                        "Cannot read supply recipe of another author's private variant",
+                        code="supply_provider_unauthorized",
+                    )
+                raw_vb = (vrec.provenance or {}).get("variant")
+                if not raw_vb:
+                    raise BadRequestError(
+                        "Referenced method is not an invocation variant",
+                        code="formal_method_invalid",
+                    )
+                vb = MethodVariantBinding.model_validate(raw_vb)
+                if vb.supply_recipe is None:
+                    raise BadRequestError(
+                        "Referenced variant is a direct variant without supply_recipe",
+                        code="formal_method_invalid",
+                    )
+                recipe = vb.supply_recipe
+        if recipe is None:
+            raise BadRequestError(
+                "Provide supply_recipe or source_variant_ref",
+                code="formal_method_invalid",
+            )
+
+        providers = await self._resolve_supply_providers(
+            owner, [recipe], formal_methods=formal_methods, runtime=body.runtime
+        )
+        async with self.repo.transaction():
+            await self.repo.lock_method(mid)
+            current = await self.repo.get_method_workdraft(mid, for_update=True)
+            if (
+                current is None
+                or current.owner_subject != owner
+                or current.draft_contract is None
+            ):
+                raise NotFoundError(
+                    "No such method draft", code="method_draft_not_found"
+                )
+            if current.revision != body.revision:
+                raise ConcurrencyConflictError(
+                    "Method draft revision changed; reload before saving",
+                    code="workdraft_revision",
+                )
+            draft = MethodDraftV2.model_validate(current.draft_contract)
+            try:
+                next_draft = inject_shared_supply_steps(
+                    draft,
+                    target_step_ids=body.target_step_ids,
+                    supply_recipe=recipe,
+                    resolved_providers=providers,
+                    shared_prefix=body.shared_prefix,
+                )
+                project_contract_state(next_draft)
+            except ValueError as exc:
+                raise BadRequestError(str(exc), code="formal_method_invalid") from exc
+
+            existing_fm = (
+                current.body.get("formal_method")
+                or current.body.get("studio_binding")
+                or {}
+            )
+            source_obj = (
+                FormalMethodSource.model_validate(existing_fm["source"])
+                if existing_fm.get("source")
+                else None
+            )
+            callers = tuple(existing_fm.get("allowed_callers") or ("host",))
+            next_body = self._project_runtime_body(
+                current.body, next_draft, source=source_obj, allowed_callers=callers
+            )
+            digest_hex = hashlib.sha256(
+                _canonical_json(recipe.model_dump(mode="json", by_alias=True)).encode()
+            ).hexdigest()[:32]
+            sources = await self._record_provenance(
+                current,
+                owner,
+                next_draft,
+                source=source_obj,
+                allowed_callers=callers,
+                kind="accept",
+                suggestion_ref=f"shared-supply:{digest_hex}",
+            )
+            await self.repo.update_workdraft(
+                current.id,
+                body=next_body,
+                sources=sources,
+                revision=current.revision + 1,
+                draft_contract=next_draft.model_dump(mode="json", by_alias=True),
+            )
+            saved = await self.repo.get_method_workdraft(mid)
+            assert saved is not None
+        return await self._view(saved, next_draft)
+
     @staticmethod
     def _project_runtime_body(
         base_body: dict[str, Any] | None,
@@ -822,6 +1455,7 @@ class MethodDraftService:
                 definition=defn,
                 source=source,
                 allowed_callers=allowed_callers,
+                variant=draft.variant,
             )
             doc.pop("studio_binding", None)
             doc["formal_method"] = fm.model_dump(mode="json", by_alias=True)
@@ -830,6 +1464,11 @@ class MethodDraftService:
             doc["studio_binding"] = {
                 "source": source.model_dump(mode="json") if source else None,
                 "allowed_callers": list(allowed_callers),
+                **(
+                    {"variant": draft.variant.model_dump(mode="json")}
+                    if draft.variant is not None
+                    else {}
+                ),
             }
         return doc
 
@@ -852,23 +1491,31 @@ class MethodDraftService:
         if fm and definition_digest:
             try:
                 candidate = FormalMethodDraft.model_validate(fm)
-                if candidate.definition.digest() == definition_digest:
+                if (
+                    candidate.definition.digest() == definition_digest
+                    and candidate.variant == draft.variant
+                ):
                     saved_draft = fm
             except ValidationError:
                 pass
+        async with self.repo.transaction():
+            feedback = await self.repo.method_feedback(row.method_id)
         return {
             "method_id": str(row.method_id),
             "request_id": str(row.request_id) if row.request_id else None,
             "workdraft_id": str(row.id),
             "revision": row.revision,
             "draft_contract": draft.model_dump(mode="json", by_alias=True),
+            "variant": draft.variant.model_dump(mode="json")
+            if draft.variant is not None
+            else None,
             "projection": projection,
             "public_contract": public_view,
             "definition_digest": definition_digest,
             "formal_method": saved_draft,
             "source": binding.get("source"),
             "allowed_callers": binding.get("allowed_callers", ["host"]),
-            "feedback": await self.repo.method_feedback(row.method_id),
+            "feedback": feedback,
             "htn_state": row.htn_state,
             "parent_gap": row.parent_gap,
             "sources": row.sources,

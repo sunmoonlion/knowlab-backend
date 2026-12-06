@@ -724,6 +724,32 @@ class MemoryKnowlab:
             and r.origin.get("handoff") in ("user_demand", "author_revision")
         ]
 
+    async def list_variants_of_method(
+        self,
+        owner_subject: str,
+        parent_method_id: uuid.UUID,
+        parent_version: int | None = None,
+    ) -> Sequence[MethodVersionRecord]:
+        versions = getattr(self, "method_versions", {})
+        by_mid: dict[uuid.UUID, MethodVersionRecord] = {}
+        for (_mid, _ver), rec in versions.items():
+            if rec.owner_subject != owner_subject:
+                continue
+            variant = (rec.provenance or {}).get("variant")
+            if not isinstance(variant, dict):
+                continue
+            v_of = variant.get("variant_of") or {}
+            if v_of.get("method_id") != str(parent_method_id):
+                continue
+            if parent_version is not None and v_of.get("version") != parent_version:
+                continue
+            prev = by_mid.get(rec.method_id)
+            if prev is None or rec.version > prev.version:
+                by_mid[rec.method_id] = rec
+        return sorted(
+            by_mid.values(), key=lambda r: (r.created_at, str(r.method_id))
+        )
+
     # ---------- 测试中的问题 ----------
     async def add_questions(
         self, draft_id: uuid.UUID, run_id: str, questions: list[dict[str, Any]]
@@ -996,6 +1022,30 @@ class MemoryKnowlab:
                 self.workdrafts[key] = replace(
                     draft, parent_gap=None, revision=draft.revision + 1
                 )
+
+    async def restore_method_workdraft(
+        self,
+        workdraft_id: uuid.UUID,
+        *,
+        body: dict[str, Any],
+        sources: dict[str, Any],
+        revision: int,
+        draft_contract: dict[str, Any],
+    ) -> None:
+        for key, draft in list(self.workdrafts.items()):
+            if draft.id == workdraft_id and draft.draft_contract is None:
+                self.workdrafts[key] = replace(
+                    draft,
+                    body=copy.deepcopy(body),
+                    sources=copy.deepcopy(sources),
+                    revision=revision,
+                    draft_contract=copy.deepcopy(draft_contract),
+                    htn_state=None,
+                    parent_gap=None,
+                    updated_at=self._now(),
+                )
+                return
+        raise ConcurrencyConflictError("not retired", code="workdraft_revision")
 
     async def create_method_workdraft(
         self,

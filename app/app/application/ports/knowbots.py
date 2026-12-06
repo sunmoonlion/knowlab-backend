@@ -748,6 +748,13 @@ class KnowlabRepository(Protocol):
         self, owner_subject: str, *, limit: int, offset: int, formal_only: bool = False
     ) -> Sequence[dict[str, Any]]: ...
 
+    async def list_variants_of_method(
+        self,
+        owner_subject: str,
+        parent_method_id: uuid.UUID,
+        parent_version: int | None = None,
+    ) -> Sequence[MethodVersionRecord]: ...
+
     async def get_workdraft(
         self, request_id: uuid.UUID, *, for_update: bool = False
     ) -> WorkdraftRecord | None: ...
@@ -767,6 +774,16 @@ class KnowlabRepository(Protocol):
         ...
 
     async def retire_method_workdraft(self, current: WorkdraftRecord) -> None: ...
+
+    async def restore_method_workdraft(
+        self,
+        workdraft_id: uuid.UUID,
+        *,
+        body: dict[str, Any],
+        sources: dict[str, Any],
+        revision: int,
+        draft_contract: dict[str, Any],
+    ) -> None: ...
 
     async def create_method_workdraft(
         self,
