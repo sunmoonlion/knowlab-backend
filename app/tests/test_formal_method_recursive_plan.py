@@ -156,12 +156,14 @@ def test_instruction_leaf_requires_exactly_one_model_turn():
     raw = tool()
     procedure = raw["procedure"]
     procedure["implementation"].update(kind="skill_instruction", entry="SKILL.md")
+    procedure["ai_role"] = "executor"
     procedure["max_model_turns"] = 1
     instruction = frozen(raw)
     assert (
         expanded(expert(instruction), instruction).leaf_nodes[0].reference
         == instruction.reference
     )
+    procedure["ai_role"] = "executor"
     procedure["max_model_turns"] = 2
     unbounded = frozen(raw)
     with pytest.raises(ValueError, match="Unsupported execution contract"):

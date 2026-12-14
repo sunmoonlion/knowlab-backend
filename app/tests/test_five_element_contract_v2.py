@@ -480,6 +480,7 @@ def test_local_strict_plan_and_step_batch_compose_inside_multi_step_dag():
     prod_doc["procedure"]["implementation"].update(
         kind="registered_instruction", source=str(uuid4()), entry="instruction"
     )
+    prod_doc["procedure"]["ai_role"] = "executor"
     prod_doc["procedure"]["max_model_turns"] = 1
     prod_doc["procedure"]["outputs"] = {
         "result": slot(),
@@ -492,6 +493,7 @@ def test_local_strict_plan_and_step_batch_compose_inside_multi_step_dag():
     rev_doc["procedure"]["implementation"].update(
         kind="registered_instruction", source=str(uuid4()), entry="instruction"
     )
+    rev_doc["procedure"]["ai_role"] = "executor"
     rev_doc["procedure"]["max_model_turns"] = 1
     rev_doc["procedure"]["inputs"] = {"draft": slot(), "self_check": slot()}
     f_rev = frozen(rev_doc)

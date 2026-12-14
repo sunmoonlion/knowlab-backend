@@ -573,6 +573,12 @@ def test_review_policy_requires_an_independent_consumer_of_the_producer_output()
     graph = definition["procedure"]
     graph["collaboration"] = saved["collaboration"]
     strict = FormalMethodDefinition.model_validate(definition)
+    from app.domain.knowbots.formal_method import extract_public_contract
+
+    public = extract_public_contract(strict)
+    assert public.review_requirement == "different_model_family"
+    assert not public.has_blind_review
+    assert "collaboration" not in public.model_dump()
     assert (
         strict.model_dump(mode="json", by_alias=True)["procedure"]["collaboration"]
         == saved["collaboration"]

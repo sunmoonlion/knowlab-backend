@@ -43,6 +43,8 @@ def tool():
             "outputs": {"result": slot()},
             "instructions": "Return the supplied value unchanged",
             "stop_conditions": ["One result returned or invalid input rejected"],
+            "human_role": "not_required",
+            "ai_role": "not_required",
             "max_model_turns": 0,
         },
         "how_to_validate": [
@@ -267,3 +269,15 @@ def test_value_slot_pointer_can_address_one_array_element():
     for bad in ("01", "-1", "2", "-", "one"):
         with pytest.raises(ValueError):
             value(bad)
+
+
+@pytest.mark.parametrize("field", ["human_role", "ai_role"])
+@pytest.mark.parametrize("invalid", [None, "", "per_step", "executor", "administrator"])
+def test_program_procedure_requires_explicit_duties(field, invalid):
+    definition = tool()
+    definition["procedure"][field] = invalid
+    with pytest.raises(ValueError):
+        FormalMethodDefinition.model_validate(definition)
+    del definition["procedure"][field]
+    with pytest.raises(ValueError):
+        FormalMethodDefinition.model_validate(definition)

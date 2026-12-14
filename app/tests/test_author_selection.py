@@ -99,6 +99,7 @@ def test_independent_review_includes_its_own_join():
     src["procedure"]["implementation"].update(
         kind="registered_instruction", source=str(uuid4()), entry="instruction"
     )
+    src["procedure"]["ai_role"] = "executor"
     src["procedure"]["max_model_turns"] = 1
     join = deepcopy(src)
     join["procedure"]["inputs"] = {"left": slot(), "right": slot()}
@@ -378,8 +379,10 @@ def test_p5_secondary_direct_candidate_must_be_executable_before_confirmation():
     source["procedure"]["implementation"].update(
         kind="registered_instruction", source=str(uuid4()), entry="instruction"
     )
+    source["procedure"]["ai_role"] = "executor"
     source["procedure"]["max_model_turns"] = 1
     a = frozen(source)
+    source["procedure"]["ai_role"] = "executor"
     source["procedure"]["max_model_turns"] = 2
     b = frozen(source)
     steps = [
@@ -412,6 +415,7 @@ def test_p5_leaf_limit_depends_on_reachable_combinations_of_caller_inputs():
     src["procedure"]["implementation"].update(
         kind="registered_instruction", source=str(uuid4()), entry="instruction"
     )
+    src["procedure"]["ai_role"] = "executor"
     src["procedure"]["max_model_turns"] = 1
     leaf = frozen(src)
 

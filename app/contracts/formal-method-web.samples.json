@@ -120,6 +120,8 @@
               "stop_conditions": [
                 "One result returned or invalid input rejected"
               ],
+              "human_role": "not_required",
+              "ai_role": "not_required",
               "max_model_turns": 0
             },
             "how_to_validate": [
@@ -380,6 +382,8 @@
               "stop_conditions": [
                 "One result returned or invalid input rejected"
               ],
+              "human_role": "not_required",
+              "ai_role": "not_required",
               "max_model_turns": 0
             },
             "how_to_validate": [
@@ -574,6 +578,8 @@
               "stop_conditions": [
                 "One result returned or invalid input rejected"
               ],
+              "human_role": "not_required",
+              "ai_role": "not_required",
               "max_model_turns": 0
             },
             "how_to_validate": [
@@ -852,6 +858,8 @@
               "stop_conditions": [
                 "One result returned or invalid input rejected"
               ],
+              "human_role": "not_required",
+              "ai_role": "not_required",
               "max_model_turns": 0
             },
             "how_to_validate": [
@@ -1085,6 +1093,8 @@
               "stop_conditions": [
                 "One result returned or invalid input rejected"
               ],
+              "human_role": "not_required",
+              "ai_role": "not_required",
               "max_model_turns": 0
             },
             "how_to_validate": [
@@ -1496,6 +1506,8 @@
               "stop_conditions": [
                 "One result returned or invalid input rejected"
               ],
+              "human_role": "not_required",
+              "ai_role": "not_required",
               "max_model_turns": 0
             },
             "how_to_validate": [
@@ -1836,6 +1848,8 @@
               "stop_conditions": [
                 "One result returned or invalid input rejected"
               ],
+              "human_role": "not_required",
+              "ai_role": "not_required",
               "max_model_turns": 0
             },
             "how_to_validate": [
@@ -2089,6 +2103,8 @@
               "stop_conditions": [
                 "One result returned or invalid input rejected"
               ],
+              "human_role": "not_required",
+              "ai_role": "not_required",
               "max_model_turns": 0
             },
             "how_to_validate": [

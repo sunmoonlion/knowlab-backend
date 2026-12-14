@@ -565,6 +565,8 @@ def direct_instruction(title, template, task, source, scope):
                     inputs={"input": slot(template.goal)},
                     outputs={"result": slot(template.deliverable)},
                     stop_conditions=[template.check],
+                    human_role="not_required",
+                    ai_role="executor",
                     max_model_turns=1,
                 ),
                 "how_to_validate": [

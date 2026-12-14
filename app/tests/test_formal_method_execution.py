@@ -146,6 +146,7 @@ async def prepared(repo=None, runtime=None, *, caller="host", carrier="mcp"):
     body["allowed_callers"] = [caller]
     body["definition"]["procedure"]["implementation"]["kind"] = carrier
     if carrier == "skill_instruction":
+        body["definition"]["procedure"]["ai_role"] = "executor"
         body["definition"]["procedure"]["max_model_turns"] = 1
     body["source"].update(kind=carrier, asset_id=str(uuid4()), asset_revision=1)
     await save_studio_method(repo, OWNER, str(intake.request_id), mid, 1, body)
@@ -190,6 +191,9 @@ async def test_instruction_execution_requires_exactly_one_host_inference():
     await service.execute(OWNER, str(mid), command)
     payload = runtime.submitted[command.run_id].model_dump(mode="json", by_alias=True)
     for turns in (0, 2):
+        payload["draft"]["definition"]["procedure"]["ai_role"] = (
+            "executor" if (turns) else "not_required"
+        )
         payload["draft"]["definition"]["procedure"]["max_model_turns"] = turns
         with pytest.raises(ValidationError, match="single-turn|bounded model turns"):
             FormalMethodExecutionRequest.model_validate(payload)

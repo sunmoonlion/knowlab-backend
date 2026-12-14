@@ -1,4 +1,4 @@
-"""Batch 1 verification: SlotSourcePolicy, MethodVariantBinding, anti-double-fetch & co-upgrade."""
+"""SlotSourcePolicy, MethodVariantBinding, anti-double-fetch and co-upgrade."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ from app.domain.knowbots.formal_method import (
     CallerValue,
     ExpectedDeliverableSpec,
     FormalMethodDefinition,
-    MethodDraftV2,
     MethodRef,
     SlotSupplyBinding,
     StepValue,
@@ -35,15 +34,16 @@ from app.domain.knowbots.formal_method_admission import (
     GOVERNANCE_CHECKS,
     FormalExecutionEvidenceRef,
     FormalMethodDraft,
-    FormalMethodSource,
     FormalMethodValidationReceipt,
     FormalMethodValidationResult,
     FreezeFormalMethod,
 )
 from app.domain.knowbots.formal_method_compiler import (
     FrozenMethod,
-    compile_method,
     synthesize_variant_draft,
+)
+from app.domain.knowbots.formal_method_execution import (
+    ExecuteFormalMethod,
 )
 from app.domain.knowbots.formal_method_plan import (
     SlotSourcePolicyError,
@@ -54,14 +54,13 @@ from app.domain.knowbots.selection import (
     SelectionCandidate,
     annotate_catalog_reachability,
 )
-from app.domain.knowbots.formal_method_execution import (
-    ExecuteFormalMethod,
-)
 from tests.knowbot_fakes import OWNER
 from tests.test_formal_method_execution import ExecutionRepository, ExecutionRuntime
 
 
-def _rows_slot(*, policy: dict | None = None, description: str = "标准化报表行") -> dict:
+def _rows_slot(
+    *, policy: dict | None = None, description: str = "标准化报表行"
+) -> dict:
     doc = {
         "description": description,
         "schema": {
@@ -157,7 +156,10 @@ def _material_read_tool_doc() -> dict:
                     "description": "受管资料版本号",
                     "schema": {"type": "integer", "minimum": 1},
                     "required": True,
-                    "meaning": {"domain_id": "core.scalar.number", "vocab_version": "1"},
+                    "meaning": {
+                        "domain_id": "core.scalar.number",
+                        "vocab_version": "1",
+                    },
                     "on_missing": "pause",
                 },
             },
@@ -172,6 +174,8 @@ def _material_read_tool_doc() -> dict:
             },
             "instructions": "读取受管资料指定版本全文",
             "stop_conditions": ["返回原文或拒绝越权访问"],
+            "human_role": "not_required",
+            "ai_role": "not_required",
             "max_model_turns": 0,
         },
         "how_to_validate": [
@@ -231,6 +235,8 @@ def _standardize_script_doc(*, source_id: str | None = None) -> tuple[dict, dict
             "outputs": {"rows": _rows_slot()},
             "instructions": "确定性提取标准化科目行",
             "stop_conditions": ["输出行数组"],
+            "human_role": "not_required",
+            "ai_role": "not_required",
             "max_model_turns": 0,
         },
         "how_to_validate": [
@@ -314,6 +320,8 @@ def _q01_tool_doc(
             "outputs": {"receipt": _receipt_slot()},
             "instructions": "计算资产总计与负债权益合计差额",
             "stop_conditions": ["返回核验回执"],
+            "human_role": "not_required",
+            "ai_role": "not_required",
             "max_model_turns": 0,
         },
         "how_to_validate": [rule],
@@ -361,6 +369,8 @@ def _q04_dual_slot_tool_doc(*, policy: dict | None = None) -> tuple[dict, dict]:
             "outputs": {"receipt": _receipt_slot()},
             "instructions": "逐项比对本期期初与上期期末金额",
             "stop_conditions": ["返回跨期核验回执"],
+            "human_role": "not_required",
+            "ai_role": "not_required",
             "max_model_turns": 0,
         },
         "how_to_validate": [
@@ -589,7 +599,8 @@ def test_source_policy_enforces_allowed_producers_and_pinned_material_lineage():
     std_doc, _ = _standardize_script_doc()
     std_def = FormalMethodDefinition.model_validate(std_doc)
     std_ref_v1 = MethodRef(method_id=uuid4(), version=1, digest=std_def.digest())
-    # Producer version v2 keeps same method_id -> Q01 allowed_method_ids stays valid without refreezing Q01!
+    # Producer version v2 keeps same method_id -> Q01 allowed_method_ids stays valid
+    # without refreezing Q01!
     std_ref_v2 = MethodRef(
         method_id=std_ref_v1.method_id, version=2, digest=std_def.digest()
     )
@@ -620,7 +631,9 @@ def test_source_policy_enforces_allowed_producers_and_pinned_material_lineage():
             SlotSupplyBinding(
                 step_id="parse_rows",
                 provider=rogue_ref,
-                inputs={"text": StepValue(source="step", step="read_doc", output="text")},
+                inputs={
+                    "text": StepValue(source="step", step="read_doc", output="text")
+                },
             ),
         ),
         slot_map={"rows": SupplyTargetPort(step_id="parse_rows", output="rows")},
@@ -642,7 +655,8 @@ def test_source_policy_enforces_allowed_producers_and_pinned_material_lineage():
             resolved_providers=providers,
         )
 
-    # 3. Missing KnowBase material read leaf (passing raw text from caller into parse_rows) is rejected!
+    # 3. Missing KnowBase material read leaf (passing raw text from caller into
+    # parse_rows) is rejected!
     unpinned_recipe = SupplyRecipeSpec(
         supply_steps=(
             SlotSupplyBinding(
@@ -664,7 +678,8 @@ def test_source_policy_enforces_allowed_producers_and_pinned_material_lineage():
             resolved_providers=providers,
         )
 
-    # 4. Valid 2-step inlined chain (read_doc -> parse_rows v1 AND v2 -> Q01) succeeds with depth == 2!
+    # 4. Valid 2-step inlined chain (read_doc -> parse_rows v1 AND v2 -> Q01) succeeds
+    # with depth == 2!
     for chosen_std_ref in (std_ref_v1, std_ref_v2):
         good_recipe = SupplyRecipeSpec(
             supply_steps=(
@@ -717,7 +732,8 @@ def test_consumer_plan_rejects_passthrough_constrained_root_slot():
     q01_def = FormalMethodDefinition.model_validate(q01_doc)
     q01_ref = MethodRef(method_id=uuid4(), version=1, digest=q01_def.digest())
 
-    # Intermediate orchestration preserves source_policy on its caller slot (compiles as sub-expert),
+    # Intermediate orchestration preserves source_policy on its caller slot (compiles
+    # as sub-expert),
     # but MUST be rejected when invoked directly as a root ConsumerPlan!
     wrapper_doc = {
         "contract": "knowlab/formal-method/v1",
@@ -787,27 +803,37 @@ def test_dual_slot_q04_supply_and_internalized_unconfirmed_paths():
                 step_id="read_cur",
                 provider=read_ref,
                 inputs={
-                    "material_id": CallerValue(source="caller", name="current_material_id"),
-                    "version_no": CallerValue(source="caller", name="current_version_no"),
+                    "material_id": CallerValue(
+                        source="caller", name="current_material_id"
+                    ),
+                    "version_no": CallerValue(
+                        source="caller", name="current_version_no"
+                    ),
                 },
             ),
             SlotSupplyBinding(
                 step_id="parse_cur",
                 provider=std_ref,
-                inputs={"text": StepValue(source="step", step="read_cur", output="text")},
+                inputs={
+                    "text": StepValue(source="step", step="read_cur", output="text")
+                },
             ),
             SlotSupplyBinding(
                 step_id="read_pri",
                 provider=read_ref,
                 inputs={
-                    "material_id": CallerValue(source="caller", name="prior_material_id"),
+                    "material_id": CallerValue(
+                        source="caller", name="prior_material_id"
+                    ),
                     "version_no": CallerValue(source="caller", name="prior_version_no"),
                 },
             ),
             SlotSupplyBinding(
                 step_id="parse_pri",
                 provider=std_ref,
-                inputs={"text": StepValue(source="step", step="read_pri", output="text")},
+                inputs={
+                    "text": StepValue(source="step", step="read_pri", output="text")
+                },
             ),
         ),
         slot_map={
@@ -835,19 +861,20 @@ def test_dual_slot_q04_supply_and_internalized_unconfirmed_paths():
         "prior_version_no",
     }
 
-    # 2. Internalized PromiseCondition & V0CheckSpec MUST enter unconfirmed_paths (Opus Fix #4)
+    # 2. Internalized PromiseCondition & V0CheckSpec MUST enter unconfirmed_paths
+    # (Opus Fix #4)
     q01_cond_doc, _ = _q01_tool_doc(conditional_on_rows=True, v0_on_rows=True)
     q01_cond_def = FormalMethodDefinition.model_validate(q01_cond_doc)
-    q01_cond_ref = MethodRef(
-        method_id=uuid4(), version=1, digest=q01_cond_def.digest()
-    )
+    q01_cond_ref = MethodRef(method_id=uuid4(), version=1, digest=q01_cond_def.digest())
     single_recipe = SupplyRecipeSpec(
         supply_steps=(
             SlotSupplyBinding(step_id="read_doc", provider=read_ref),
             SlotSupplyBinding(
                 step_id="parse_rows",
                 provider=std_ref,
-                inputs={"text": StepValue(source="step", step="read_doc", output="text")},
+                inputs={
+                    "text": StepValue(source="step", step="read_doc", output="text")
+                },
             ),
         ),
         slot_map={"rows": SupplyTargetPort(step_id="parse_rows", output="rows")},
@@ -927,7 +954,9 @@ async def test_end_to_end_variant_lifecycle_anti_double_fetch_rebind_and_colisti
             SlotSupplyBinding(
                 step_id="parse_rows",
                 provider=std_ref,
-                inputs={"text": StepValue(source="step", step="read_doc", output="text")},
+                inputs={
+                    "text": StepValue(source="step", step="read_doc", output="text")
+                },
             ),
         ),
         slot_map={"rows": SupplyTargetPort(step_id="parse_rows", output="rows")},
@@ -1007,7 +1036,8 @@ async def test_end_to_end_variant_lifecycle_anti_double_fetch_rebind_and_colisti
         )
     assert exc_nest.value.code == "formal_variant_step_forbidden"
 
-    # (b) Composite expert M02 cannot reference variant_ref in step candidates or gap bind!
+    # (b) Composite expert M02 cannot reference variant_ref in step candidates or gap
+    # bind!
     m02 = await draft_svc.create(
         OWNER,
         CreateMethodDraftIn(
@@ -1105,7 +1135,8 @@ async def test_end_to_end_variant_lifecycle_anti_double_fetch_rebind_and_colisti
         )
     assert exc_bind.value.code == "formal_variant_step_forbidden"
 
-    # (c) Shared supply injection into M02 inserts ONE shared upstream supply chain for BOTH q01 & q02!
+    # (c) Shared supply injection into M02 inserts ONE shared upstream supply chain
+    # for BOTH q01 & q02!
     m02_shared = await draft_svc.inject_shared_supply(
         OWNER,
         m02_id,
@@ -1128,7 +1159,8 @@ async def test_end_to_end_variant_lifecycle_anti_double_fetch_rebind_and_colisti
         "step": "parse_rows",
         "output": "rows",
     }
-    # Re-injecting is idempotent (reuses existing read_doc + parse_rows without duplicating!)
+    # Re-injecting is idempotent (reuses existing read_doc + parse_rows without
+    # duplicating!)
     m02_shared_again = await draft_svc.inject_shared_supply(
         OWNER,
         m02_id,
@@ -1145,14 +1177,15 @@ async def test_end_to_end_variant_lifecycle_anti_double_fetch_rebind_and_colisti
 
     # (d) Cross-author private provider is rejected with supply_provider_unauthorized
     with pytest.raises(BadRequestError) as exc_unauth:
-        await draft_svc. _resolve_supply_providers(
+        await draft_svc._resolve_supply_providers(
             "other-author",
             [supply_recipe],
             formal_methods=None,
         )
     assert exc_unauth.value.code == "supply_provider_unauthorized"
 
-    # (e) Self-listing Q01 v1 atomically co-submits Q01 v1 + its frozen supply variant and populates intake_modes!
+    # (e) Self-listing Q01 v1 atomically co-submits Q01 v1 + its frozen supply variant
+    # and populates intake_modes!
     async def fake_self_review(_rt, req_owner, ref_doc):
         rec = repo.method_versions[(UUID(ref_doc["method_id"]), ref_doc["version"])]
         run_id = rec.provenance["validation"]["run_id"]
@@ -1172,8 +1205,7 @@ async def test_end_to_end_variant_lifecycle_anti_double_fetch_rebind_and_colisti
     assert sent_doc["variants"][0]["reference"] == variant_ref.model_dump(mode="json")
     assert len(sent_doc["public_contract"]["intake_modes"]) == 1
     assert (
-        sent_doc["public_contract"]["intake_modes"][0]["label"]
-        == "从授权财报自动取数"
+        sent_doc["public_contract"]["intake_modes"][0]["label"] == "从授权财报自动取数"
     )
 
     # (f) Upgrade Q01 to v2 and co-rebind variants!
@@ -1181,7 +1213,9 @@ async def test_end_to_end_variant_lifecycle_anti_double_fetch_rebind_and_colisti
         title="资产负债表平表核验 Q01",
         source_id=q01_src["source"],
     )
-    q01_v2_doc["procedure"]["instructions"] = "计算资产总计与负债权益合计差额（v2 精度增强）"
+    q01_v2_doc["procedure"]["instructions"] = (
+        "计算资产总计与负债权益合计差额（v2 精度增强）"
+    )
     q01_v2_ref = await _freeze_direct_tool_in_repo(
         repo,
         runtime,
@@ -1243,7 +1277,9 @@ def test_two_hop_reachability_ranks_supply_chain_producers():
     methods = {
         "noise_1": SelectionCandidate(
             scope="owned",
-            reference=MethodRef(method_id=uuid4(), version=1, digest="sha256:" + "9" * 64),
+            reference=MethodRef(
+                method_id=uuid4(), version=1, digest="sha256:" + "9" * 64
+            ),
             declaration=q01_def.capability_declaration,
             inputs={},
             outputs={
@@ -1275,6 +1311,7 @@ def test_two_hop_reachability_ranks_supply_chain_producers():
 @pytest.mark.asyncio
 async def test_allow_private_internal_leaf_accepts_private_governance_receipt():
     from dataclasses import replace
+
     from app.application.services.formal_methods import _allow_private_internal_leaf
     from app.domain.knowbots.formal_method_admission import GOVERNANCE_CHECKS
 
@@ -1286,7 +1323,8 @@ async def test_allow_private_internal_leaf_accepts_private_governance_receipt():
     assert frozen_rec is not None
     assert _allow_private_internal_leaf(frozen_rec) is True
 
-    # Real KnowBench private receipts pass GOVERNANCE_CHECKS and record business_scope in uncovered
+    # Real KnowBench private receipts pass GOVERNANCE_CHECKS and record business_scope
+    # in uncovered
     real_prov = {
         **frozen_rec.provenance,
         "validation": {
@@ -1301,7 +1339,9 @@ async def test_allow_private_internal_leaf_accepts_private_governance_receipt():
             ],
         },
     }
-    assert _allow_private_internal_leaf(replace(frozen_rec, provenance=real_prov)) is True
+    assert (
+        _allow_private_internal_leaf(replace(frozen_rec, provenance=real_prov)) is True
+    )
 
     # Missing a governance check must still be rejected
     incomplete_prov = {
@@ -1315,4 +1355,3 @@ async def test_allow_private_internal_leaf_accepts_private_governance_receipt():
         _allow_private_internal_leaf(replace(frozen_rec, provenance=incomplete_prov))
         is False
     )
-
