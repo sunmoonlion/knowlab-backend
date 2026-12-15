@@ -101,9 +101,13 @@ async def test_manual_release_does_not_fabricate_test_or_skip_delivery(db):
         repo = SqlKnowlabRepository(session)
         tests = await repo.list_tests(request_ids=[request.id])
         assert [t.id for t in tests] == [baseline.id]
-        assert (await repo.get_draft(old.id)).status == "passed"
-        assert (await repo.get_draft(draft.id)).status == "pending_test"
+        original = await repo.get_draft(old.id)
+        revised = await repo.get_draft(draft.id)
+        assert original is not None and original.status == "passed"
+        assert revised is not None and revised.status == "pending_test"
+        assert approved.expert_id is not None
         expert = await repo.get_expert(approved.expert_id)
+        assert expert is not None and expert.manual_release is not None
         assert expert.test_id is None and expert.manual_release["retested"] is False
         assert expert.manual_release["approved_by"] == "release-person"
     async with db() as session:
@@ -121,6 +125,7 @@ async def test_manual_release_does_not_fabricate_test_or_skip_delivery(db):
         )
         assert delivery.status == "reviewing"
         assert delivery.test_mode == "unrun" and not delivery.needs_rerun
+        assert delivery.auto_check is not None
         assert delivery.auto_check["passed"] is False
         assert delivery.auto_check["findings"] == [{"kind": "manual_unretested"}]
     async with db() as session:
@@ -237,7 +242,9 @@ async def test_delivery_rechecks_exact_approved_content(db):
         approved = await manual(session).decide(
             str(requested.id), "reviewer", approve()
         )
+        assert approved.expert_id is not None
         expert = await SqlKnowlabRepository(session).get_expert(approved.expert_id)
+        assert expert is not None and expert.manual_release is not None
         for changed in [
             replace(expert, test_id=payload.baseline_test_id),
             replace(
@@ -264,7 +271,7 @@ async def test_the_author_cannot_decide_their_own_release(db):
             assert caught.value.code == "self_review_forbidden"
     async with db() as session:
         still = await SqlKnowlabRepository(session).get_manual_release(requested.id)
-        assert still.status == "pending"
+        assert still is not None and still.status == "pending"
         approved = await manual(session).decide(
             str(requested.id), "release-person", approve()
         )

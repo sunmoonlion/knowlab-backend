@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -137,7 +138,7 @@ async def test_expired_pending_and_receipt_failure(wired, monkeypatch):
     draft = await platform_draft(svc, str(req.id), manifest())
     platform = KnowbotPlatformService(repo)
     grant = await platform.ask_platform_test(
-        OWNER, str(draft.id), PlatformTestIn(agree=True, budget_limit="2")
+        OWNER, str(draft.id), PlatformTestIn(agree=True, budget_limit=Decimal("2"))
     )
     async with client() as c:
         c.cookies.set(ADMIN_SID, "incubation")
@@ -263,3 +264,87 @@ async def test_scoped_cursor_and_link_never_read_a_different_application(wired):
             await c.get(board, params={"target": target, "item_id": row["item_id"]})
         ).json()["items"]
         assert len(repo.assignments) == 2
+
+
+@pytest.mark.parametrize(
+    ("incubate", "test", "withdraw_first"),
+    [
+        (False, False, None),
+        (False, True, "test"),
+        (True, False, "incubate"),
+        (True, True, "test"),
+        (True, True, "incubate"),
+    ],
+)
+async def test_each_grant_has_its_own_counts_detail_and_revocation(
+    wired, incubate, test, withdraw_first
+):
+    svc, repo, runtime, _ = wired
+    platform = KnowbotPlatformService(repo)
+    if incubate:
+        req = await accepted_request(svc, budget_limit="7")
+        draft = await platform_draft(svc, str(req.id), manifest())
+    else:
+        body = request_body(mode="self")
+        body.pop("budget_limit")
+        req = await svc.submit(OWNER, KnowbotRequestIn.model_validate(body))
+        draft = await repo.create_draft(
+            request_id=req.id,
+            request_version=1,
+            revision=1,
+            version="1",
+            manifest=manifest(),
+            mode="self",
+        )
+    await svc.review_rules(str(draft.id), "reviewer")
+    test_grant = await authorize_test(svc, draft, "8.50") if test else None
+    granted = {"incubate": incubate, "test": test}
+    detail = f"/api/admin/v1/knowbot-requests/{req.id}"
+    scopes = (("incubation", "incubation", "incubate"), ("testing", "tests", "test"))
+    async with client() as c:
+        owned = {}
+        for login, column, kind in scopes:
+            c.cookies.set(ADMIN_SID, login)
+            visible = (await c.get(QUEUE, params={"view": "available"})).json()["items"]
+            if granted[kind]:
+                assert [row["kind"] for row in visible] == [kind]
+                row, _ = await claim(c, column, kind)
+                owned[kind] = row["item_id"]
+            else:
+                assert visible == []
+
+        async def verify(active):
+            for login, column, kind in scopes:
+                c.cookies.set(ADMIN_SID, login)
+                counts = (await c.get("/api/admin/v1/knowbot-counts")).json()["counts"]
+                mine = (await c.get(QUEUE)).json()["items"]
+                assert counts[column] == len(mine) == int(kind in active)
+                res = await c.get(detail)
+                rows = (await c.get(f"/api/admin/v1/knowbot-board/{column}")).json()[
+                    "items"
+                ]
+                if kind not in active:
+                    assert res.status_code == 404 and not rows
+                    continue
+                assert res.status_code == 200
+                assert [r["item_id"] for r in rows] == [owned[kind]]
+                payload = res.json()
+                assert [g["kind"] for g in payload["grants"]] == [kind]
+                assert bool(payload["versions"]) == (kind == "incubate")
+                assert not payload["tests"]
+                for other in owned.keys() - {kind}:
+                    assert (
+                        await c.get(detail, params={"item_id": owned[other]})
+                    ).status_code == 404
+
+        await verify(set(owned))
+        if withdraw_first == "test":
+            assert test_grant is not None
+            await platform.withdraw_test(OWNER, str(test_grant.id))
+        elif withdraw_first == "incubate":
+            if test:
+                await platform.take_back(OWNER, str(req.id))
+            else:
+                await platform.hand_back(str(req.id), "incubator")
+        await verify(set(owned) - {withdraw_first})
+        assert not runtime.started and not repo.tests
