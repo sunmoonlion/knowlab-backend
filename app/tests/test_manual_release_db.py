@@ -22,7 +22,14 @@ from app.domain.knowbots.manual_release import (
     manifest_digest,
 )
 from app.infrastructure.repositories.knowbots import SqlKnowlabRepository
-from tests.knowbot_fakes import OWNER, manifest, platform_draft, result, user_token
+from tests.knowbot_fakes import (
+    OWNER,
+    authorize_test,
+    manifest,
+    platform_draft,
+    result,
+    user_token,
+)
 from tests.test_knowbot_repository_db import (
     RUNTIME,
     _reviewed,
@@ -77,6 +84,8 @@ async def request_exception(db, draft, payload):
 
 async def test_manual_release_does_not_fabricate_test_or_skip_delivery(db):
     request, old, baseline, draft, payload = await candidate(db)
+    async with db() as session:
+        await authorize_test(service(session), draft)
     requested = await request_exception(db, draft, payload)
     assert (await request_exception(db, draft, payload)).id == requested.id
     async with db() as session:
@@ -98,10 +107,11 @@ async def test_manual_release_does_not_fabricate_test_or_skip_delivery(db):
         assert expert.test_id is None and expert.manual_release["retested"] is False
         assert expert.manual_release["approved_by"] == "release-person"
     async with db() as session:
-        with pytest.raises(ConcurrencyConflictError):
+        with pytest.raises(ConcurrencyConflictError) as released:
             await service(session).start_test(
                 str(draft.id), budget_limit="20", timeout_seconds=600, starter="admin-1"
             )
+        assert released.value.code == "draft_state"
     async with db() as session:
         delivery = await deliveries(session).submit(
             OWNER,
@@ -152,6 +162,12 @@ async def test_author_scope_digest_and_baseline_are_checked(db):
 
 async def test_active_or_finished_test_cannot_be_overridden(db):
     _, _, _, draft, payload = await candidate(db)
+    # The baseline's grant cannot authorize this revised draft.
+    with pytest.raises(ConcurrencyConflictError) as denied:
+        await _start(db, draft)
+    assert denied.value.code == "not_authorised"
+    async with db() as session:
+        await authorize_test(service(session), draft)
     run = await _start(db, draft)
     with pytest.raises(ConcurrencyConflictError):
         await request_exception(db, draft, payload)
