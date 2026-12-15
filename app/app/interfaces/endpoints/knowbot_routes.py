@@ -124,6 +124,7 @@ from app.domain.knowbots.selection import NodeEdit
 from app.domain.knowbots.workdraft import STEP_ID, MethodTemplate
 from app.domain.security import Principal
 from app.domain.security.staff_policy import PAGES
+from app.infrastructure.external.lab_relationship import check_lab_relationship
 from app.infrastructure.repositories.knowbots import SqlKnowlabRepository
 from app.infrastructure.security.staff import check_case
 from app.infrastructure.storage.postgres import get_db_session
@@ -498,7 +499,7 @@ def _desk(board: KnowbotBoard, admin: Principal) -> LabDesk:
             return False
         return True
 
-    return LabDesk(board, admin, can_review)
+    return LabDesk(board, admin, check_lab_relationship, can_review)
 
 
 async def assigned_admin(admin: Admin, board: Board, request: Request) -> Principal:
@@ -535,27 +536,19 @@ async def lab_queue(
     desk = _desk(board, admin)
     if (view == "supervise") != desk.manager:
         raise unavailable()
-    candidates = await desk.items(assigned_only=view == "mine")
+    rows = await desk.items(
+        assigned_only=view == "mine",
+        after=after,
+        limit=limit + 1,
+        match=lambda i: (
+            (column is None or column == i.stage)
+            and (request_id is None or i.life.request.id == request_id)
+            and (kind is None or kind == i.kind)
+            and (due is None or (due == "dated") == (i.deadline is not None))
+            and (assigned is None or assigned == i.assigned(board.now()))
+        ),
+    )
     now = board.now()
-    rows = [
-        i
-        for i in candidates
-        if (column is None or column == i.stage)
-        and (request_id is None or i.life.request.id == request_id)
-        and (kind is None or kind == i.kind)
-        and (due is None or (due == "dated") == (i.deadline is not None))
-        and (assigned is None or assigned == i.assigned(now))
-        and (
-            desk.manager
-            or (view == "mine" and i.mine(admin, now))
-            or (view == "available" and not i.assigned(now))
-        )
-    ]
-    if after is not None:
-        cursor = next((n for n, row in enumerate(rows) if row.id == after), None)
-        if cursor is None:
-            raise changed()
-        rows = rows[cursor + 1 :]
     page = rows[:limit]
     return _ok(
         {
@@ -569,6 +562,7 @@ async def lab_queue(
                 for i in page
             ],
             "next": str(page[-1].id) if len(rows) > limit else None,
+            "verification_pending": desk.awaiting_verification and request_id is None,
         }
     )
 
@@ -604,14 +598,14 @@ async def board_column(
     item_id: UUID | None = None,
 ) -> JSONResponse:
     # Legacy links without an ID can resolve only one matching assignment.
-    assigned = [
-        i
-        for i in await _desk(board, admin).mine()
-        if i.stage == column
-        and i.kind != "rules"
-        and (item_id is None or i.id == item_id)
-        and (target is None or i.target() == target)
-    ]
+    assigned = await _desk(board, admin).mine(
+        match=lambda i: (
+            i.stage == column
+            and i.kind != "rules"
+            and (item_id is None or i.id == item_id)
+            and (target is None or i.target() == target)
+        )
+    )
     if len(assigned) != 1:
         return _ok({"column": column, "items": []})
     selected = assigned[0]
@@ -689,11 +683,9 @@ async def request_detail(
         rid = UUID(request_id)
     except ValueError:
         raise unavailable() from None
-    matches = [
-        i
-        for i in await _desk(board, admin).mine(rid)
-        if item_id is None or i.id == item_id
-    ]
+    matches = await _desk(board, admin).mine(
+        rid, match=lambda i: item_id is None or i.id == item_id
+    )
     if len(matches) > 1:
         raise changed()
     if not matches:
@@ -944,18 +936,18 @@ async def start_test(
     # creating the run, then verify that this exact claim is still current.
     desk = _desk(board, admin)
 
-    async def current():
+    async def current(*, write: bool):
         return await desk.require(
-            {"draft_id": draft_id}, write=False, operation="start_test", assignment=None
+            {"draft_id": draft_id}, write=write, operation="start_test", assignment=None
         )
 
     try:
-        selected = await current()
+        selected = await current(write=False)
     except ValueError:
         raise unavailable() from None
 
     async def recheck() -> None:
-        if (await current()).event != selected.event:
+        if (await current(write=True)).event != selected.event:
             raise changed()
 
     test = await svc.start_test(
@@ -1125,8 +1117,13 @@ async def open_questions(
     """同一岗位的其他代测轮次不随本页取回。"""
     tests = [
         t
-        for i in await _desk(board, admin).mine()
-        if i.stage == "tests" and (item_id is None or item_id == i.id)
+        for i in await _desk(board, admin).mine(
+            match=lambda i: (
+                i.stage == "tests"
+                and (item_id is None or item_id == i.id)
+                and (target is None or target == i.target())
+            )
+        )
         for t in i.life.tests
         if target is None or str(t.id) == target
     ]

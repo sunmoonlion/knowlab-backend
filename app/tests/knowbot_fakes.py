@@ -310,6 +310,9 @@ class MemoryKnowlab:
             self.rollbacks += 1
             raise
 
+    async def author_binding(self, handler, owner, *, lock):
+        return ("customers", 1)
+
     async def staff_requests(self, now, job, actor_id):
         return await self.list_requests()
 
@@ -1777,3 +1780,16 @@ async def entrusted_draft(svc, *args, **kwargs):
     draft = await platform_draft(svc, *args, **kwargs)
     await authorize_test(svc, draft)
     return draft
+
+
+async def distinct_accounts(check):
+    from datetime import UTC, datetime
+
+    from app.application.dto.relationship import ConflictReceipt
+
+    return ConflictReceipt(
+        check_id=uuid.uuid4(),
+        result="different",
+        revision=1,
+        checked_at=datetime.now(UTC),
+    )

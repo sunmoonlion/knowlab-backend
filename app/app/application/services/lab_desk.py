@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
@@ -10,10 +10,17 @@ from uuid import UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.application.dto.relationship import (
+    AccountRef,
+    ConflictReceipt,
+    LabAction,
+    LabCheck,
+)
 from app.application.errors.exceptions import (
     ConcurrencyConflictError,
     ForbiddenError,
     NotFoundError,
+    ServiceUnavailableError,
 )
 from app.application.ports.knowbots import AssignmentEvent
 from app.application.services.knowbot_board import KnowbotBoard, Life
@@ -240,15 +247,26 @@ def current_items(life: Life, now: datetime) -> list[Item]:
     return result
 
 
+@dataclass(frozen=True)
+class Clearance:
+    owner_binding: tuple[str, int]
+    receipt: ConflictReceipt
+
+    def fresh(self, now: datetime) -> bool:
+        return -5 <= (now - self.receipt.checked_at).total_seconds() <= 30
+
+
 class LabDesk:
     def __init__(
         self,
         board: KnowbotBoard,
         actor: Principal,
+        compare: Callable[[LabCheck], Awaitable[ConflictReceipt]],
         can_review: Callable[[UUID], bool] | None = None,
     ):
         if (
-            actor.app != "knowlab"
+            actor.actor_type != "user"
+            or actor.app != "knowlab"
             or actor.surface != "admin"
             or not actor.actor_id
             or len(actor.roles) != 1
@@ -256,13 +274,15 @@ class LabDesk:
         ):
             raise ForbiddenError("No active staff identity")
         self.can_review = can_review
+        self.compare = compare
+        self.awaiting_verification = False
         self.board = board
         self.actor = actor
         self.repo = board.repo
         self.job = actor.roles[0]
         self.manager = self.job == "knowlab.manager"
 
-    async def items(
+    async def _candidates(
         self, request_id: UUID | None = None, *, assigned_only: bool = False
     ) -> list[Item]:
         lives = (
@@ -297,10 +317,146 @@ class LabDesk:
         )
         return items
 
-    async def mine(self, request_id: UUID | None = None) -> list[Item]:
-        items = await self.items(request_id, assigned_only=True)
+    async def _clearance(self, item: Item, action: LabAction) -> Clearance | None:
+        """Obtain a new result for this item before taking any write lock."""
+        owner = item.life.request.owner_subject
+        binding = await self.repo.author_binding(self.actor, owner, lock=False)
+        if not binding:
+            self.awaiting_verification = True
+            return None
+        check = LabCheck(
+            source="knowlab",
+            issue=item.id,
+            revision=item.version,
+            action=action,
+            candidate=AccountRef(
+                issuer=self.actor.issuer,
+                subject=self.actor.subject,
+                organization="sunmoon-staff",
+            ),
+            reporter=AccountRef(
+                issuer=self.actor.issuer,
+                subject=owner,
+                organization=binding[0],
+            ),
+        )
+        receipt = await self.compare(check)
+        clearance = Clearance(binding, receipt)
+        if not clearance.fresh(self.board.now()) or (
+            receipt.result != "unknown" and receipt.revision < 1
+        ):
+            raise ServiceUnavailableError(code="conflict_unavailable")
+        if receipt.result != "different":
+            if receipt.result == "unknown":
+                self.awaiting_verification = True
+            return None
+        if item.assigned(self.board.now()):
+            event = item.event
+            if not (
+                event
+                and event.check_id
+                and event.owner_epoch == binding[1]
+                and event.pair_revision == receipt.revision
+            ):
+                self.awaiting_verification = True
+                return None
+        return clearance
+
+    async def _confirm(
+        self, item: Item, current: Item | None, proof: Clearance, *, lock: bool
+    ) -> None:
+        # Even a successful remote check cannot authorize a replacement item.
+        if current != item:
+            raise changed()
+        binding = await self.repo.author_binding(
+            self.actor, item.life.request.owner_subject, lock=lock
+        )
         now = self.board.now()
-        return [i for i in items if i.mine(self.actor, now)]
+        if (
+            binding != proof.owner_binding
+            or not proof.fresh(now)
+            or self.actor.expires_at <= now
+            or (item.deadline is not None and item.deadline <= now)
+        ):
+            raise changed()
+
+    async def _current(self, item: Item, proof: Clearance, *, lock: bool) -> None:
+        candidates = await self._candidates(item.life.request.id)
+        current = next((i for i in candidates if i.id == item.id), None)
+        await self._confirm(item, current, proof, lock=lock)
+
+    async def items(
+        self,
+        request_id: UUID | None = None,
+        *,
+        assigned_only: bool = False,
+        match: Callable[[Item], bool] | None = None,
+        action: LabAction = "queue",
+        after: UUID | None = None,
+        limit: int | None = None,
+    ) -> list[Item]:
+        candidates = await self._candidates(request_id, assigned_only=assigned_only)
+        if after is not None:
+            pos = next((n for n, i in enumerate(candidates) if i.id == after), None)
+            if pos is None:
+                raise changed()
+            # Verify the cursor itself, but don't recheck rows on earlier pages.
+            candidates = candidates[pos:]
+        visible: list[Item] = []
+        checks: list[tuple[Item, Clearance]] = []
+        for item in candidates:
+            if after is not None and item.id != after:
+                raise changed()
+            if match and not match(item):
+                continue
+            if not self.manager:
+                now = self.board.now()
+                if assigned_only:
+                    if not item.mine(self.actor, now):
+                        continue
+                elif item.assigned(now):
+                    continue
+                proof = await self._clearance(item, action)
+                if not proof:
+                    continue
+                checks.append((item, proof))
+            elif assigned_only:
+                continue
+            if after is not None:
+                after = None
+                continue
+            visible.append(item)
+            if limit is not None and len(visible) >= limit:
+                break
+        if after is not None:
+            raise changed()
+        if checks:
+            # Re-read as one set after external calls, not one history per row.
+            current = {
+                i.id: i
+                for i in await self._candidates(request_id, assigned_only=assigned_only)
+            }
+            for item, proof in checks:
+                await self._confirm(item, current.get(item.id), proof, lock=False)
+            now = self.board.now()
+            if any(
+                not proof.fresh(now)
+                or (assigned_only and not item.mine(self.actor, now))
+                or (item.deadline is not None and item.deadline <= now)
+                for item, proof in checks
+            ):
+                raise changed()
+        return visible
+
+    async def mine(
+        self,
+        request_id: UUID | None = None,
+        *,
+        match: Callable[[Item], bool] | None = None,
+    ) -> list[Item]:
+        return await self.items(
+            request_id, assigned_only=True, match=match, action="inspect"
+        )
 
     async def change(self, request_id: UUID, body: AssignmentChange) -> AssignmentEvent:
         actor = self.actor
@@ -309,6 +465,26 @@ class LabDesk:
         if body.action != "claim" and not body.reason:
             raise ConcurrencyConflictError("Give a reason", code="reason_required")
         async with self.repo.transaction():
+            proof = None
+            original = None
+            if body.action == "claim" and not await self.repo.assignment_receipt(
+                body.operation_id
+            ):
+                original = next(
+                    (
+                        i
+                        for i in await self._candidates(request_id)
+                        if i.id == body.item_id
+                    ),
+                    None,
+                )
+                if not original:
+                    raise unavailable()
+                if original.assigned(self.board.now()):
+                    raise changed()
+                proof = await self._clearance(original, "claim")
+                if not proof:
+                    raise unavailable()
             await self.repo.lock_request(request_id)
             previous = await self.repo.assignment_receipt(body.operation_id)
             if previous:
@@ -333,9 +509,20 @@ class LabDesk:
                 ):
                     raise changed()
                 return previous
-            item = next(
-                (i for i in await self.items(request_id) if i.id == body.item_id), None
-            )
+            if body.action == "claim":
+                if not original or not proof:
+                    raise changed()
+                await self._current(original, proof, lock=True)
+                item = original
+            else:
+                item = next(
+                    (
+                        i
+                        for i in await self._candidates(request_id)
+                        if i.id == body.item_id
+                    ),
+                    None,
+                )
             if not item:
                 raise unavailable()
             now = self.board.now()
@@ -364,6 +551,9 @@ class LabDesk:
                 reason=body.reason,
                 occurred_at=now,
                 expires_at=actor.expires_at,
+                check_id=proof.receipt.check_id if proof else None,
+                pair_revision=proof.receipt.revision if proof else None,
+                owner_epoch=proof.owner_binding[1] if proof else None,
             )
             await self.repo.record_assignment(event)
             return event
@@ -414,9 +604,9 @@ class LabDesk:
                 raise unavailable()
             request_id = draft.request_id
 
-        if write:
-            await self.repo.lock_request(request_id)
-        for item in await self.mine(request_id):
+        for item in await self._candidates(request_id):
+            if not item.mine(self.actor, self.board.now()):
+                continue
             view = item.life
             if operation == "accept":
                 eligible = (
@@ -447,6 +637,14 @@ class LabDesk:
                 if item.stage == "acceptance" and (
                     not item.event or str(item.event.operation_id) != assignment
                 ):
+                    raise changed()
+                proof = await self._clearance(item, "decision" if write else "inspect")
+                if not proof:
+                    raise unavailable()
+                if write:
+                    await self.repo.lock_request(request_id)
+                await self._current(item, proof, lock=write)
+                if not item.mine(self.actor, self.board.now()):
                     raise changed()
                 return item
         raise unavailable()

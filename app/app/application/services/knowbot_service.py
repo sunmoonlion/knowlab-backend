@@ -793,14 +793,16 @@ class KnowbotCreationService:
             await self._key_ready(draft_id)
         assert budget_limit is not None
         async with self.repo.transaction():
+            # The hook obtains external evidence first and locks the same
+            # application before comparing the selected claim.
+            if grant is not None and recheck_assignment:
+                await recheck_assignment()
             found = await self.repo.get_draft(parse_id(draft_id))
             if found is None:
                 raise NotFoundError("No such draft", code="draft_not_found")
             await self.repo.lock_request(found.request_id)
             draft = await self._locked(found.id)
             if grant is not None:
-                if recheck_assignment:
-                    await recheck_assignment()
                 current = await self.repo.get_grant(grant.id, for_update=True)
                 if current != grant or await self._test_grant(draft) != grant:
                     raise _conflict("Test authorization changed", "not_authorised")

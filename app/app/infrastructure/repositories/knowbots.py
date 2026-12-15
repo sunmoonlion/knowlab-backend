@@ -40,6 +40,7 @@ from app.application.ports.knowbots import (
 )
 from app.domain.knowbots.drafts import MANIFEST_SCHEMA, OUTPUTS_EXPIRED
 from app.domain.knowbots.lifecycle import ACTIVE_TESTS
+from app.domain.security import Principal
 from app.infrastructure.models.knowbots import (
     FormalTestSuite,
     FormalTrialBinding,
@@ -473,6 +474,36 @@ class SqlKnowlabRepository:
             raise
         finally:
             self._depth -= 1
+
+    async def author_binding(
+        self, handler: Principal, owner: str, *, lock: bool
+    ) -> tuple[str, int] | None:
+        # Do not infer the original author's issuer or organization from the
+        # current login. The local, verified web binding must still be active.
+        query = """
+            SELECT u.organization, u.session_epoch
+              FROM auth_user u JOIN auth_user s ON u.issuer=s.issuer
+             WHERE s.id=:staff AND s.subject=:subject AND s.issuer=:issuer
+               AND s.active AND s.surface='admin' AND s.organization='sunmoon-staff'
+               AND s.session_epoch=:epoch
+               AND u.subject=:owner AND u.active AND u.surface='web'
+               AND u.organization <> s.organization AND u.subject <> s.subject
+        """
+        if lock:
+            query += " FOR SHARE OF u, s"
+        row = (
+            await self.session.execute(
+                text(query),
+                dict(
+                    staff=handler.actor_id,
+                    subject=handler.subject,
+                    issuer=handler.issuer,
+                    epoch=handler.session_epoch,
+                    owner=owner,
+                ),
+            )
+        ).one_or_none()
+        return (row.organization, row.session_epoch) if row else None
 
     async def staff_requests(
         self, now: datetime, job: str, actor_id: uuid.UUID | None

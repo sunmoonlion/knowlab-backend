@@ -59,6 +59,9 @@ START = {"timeout_seconds": 600}  # 上限是作者在授权里设的（decision
 
 @pytest.fixture
 def wired(monkeypatch: pytest.MonkeyPatch):
+    from tests.knowbot_fakes import distinct_accounts
+
+    monkeypatch.setattr(knowbot_routes, "check_lab_relationship", distinct_accounts)
     repo, runtime, knowmart = MemoryKnowlab(), FakeRuntime(), FakeKnowmart()
     own_computer(repo)  # 平台测试在作者的电脑上跑（decisions ⑯）
     asks = KnowbotQuestionService(repo, runtime)

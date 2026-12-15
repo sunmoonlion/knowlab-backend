@@ -17,6 +17,7 @@ from app.domain.knowbots.test_run import (
     CaseOutputsV1,
     RunResultV1,
 )
+from app.domain.security import Principal
 
 
 @dataclass(frozen=True)
@@ -433,9 +434,16 @@ class AssignmentEvent:
     reason: str
     occurred_at: datetime
     expires_at: datetime
+    check_id: uuid.UUID | None = None
+    pair_revision: int | None = None
+    owner_epoch: int | None = None
 
 
 class KnowlabRepository(Protocol):
+    async def author_binding(
+        self, handler: Principal, owner: str, *, lock: bool
+    ) -> tuple[str, int] | None: ...
+
     async def staff_requests(
         self, now: datetime, job: str, actor_id: uuid.UUID | None
     ) -> Sequence[RequestRecord]: ...
