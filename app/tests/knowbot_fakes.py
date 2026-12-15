@@ -18,11 +18,13 @@ from app.application.errors.exceptions import (
 )
 from app.application.ports.knowbots import (
     AcceptanceRecord,
+    AssignmentEvent,
     DeliveryRecord,
     DraftRecord,
     ExpertRecord,
     GrantRecord,
     IncubationRecord,
+    MethodVersionRecord,
     ProposalRecord,
     QuestionRecord,
     RequestRecord,
@@ -231,6 +233,7 @@ async def list_expert(
 
 class MemoryKnowlab:
     def __init__(self) -> None:
+        self.assignments: dict[uuid.UUID, AssignmentEvent] = {}
         self.requests: dict[uuid.UUID, RequestRecord] = {}
         self.versions: dict[tuple[uuid.UUID, int], RequestVersionRecord] = {}
         self.acceptances: dict[tuple[uuid.UUID, int], AcceptanceRecord] = {}
@@ -263,6 +266,7 @@ class MemoryKnowlab:
         snapshot = copy.deepcopy(
             (
                 self.requests,
+                self.assignments,
                 self.drafts,
                 self.questions,
                 self.outputs,
@@ -286,6 +290,7 @@ class MemoryKnowlab:
         except BaseException:
             (
                 self.requests,
+                self.assignments,
                 self.drafts,
                 self.questions,
                 self.outputs,
@@ -304,6 +309,25 @@ class MemoryKnowlab:
             ) = snapshot
             self.rollbacks += 1
             raise
+
+    async def staff_requests(self, now, job, actor_id):
+        return await self.list_requests()
+
+    async def latest_assignments(self, request_ids):
+        return list(
+            {
+                e.item_id: e
+                for e in self.assignments.values()
+                if e.request_id in request_ids
+            }.values()
+        )
+
+    async def assignment_receipt(self, operation_id):
+        return self.assignments.get(operation_id)
+
+    async def record_assignment(self, event):
+        assert event.operation_id not in self.assignments
+        self.assignments[event.operation_id] = event
 
     async def create_request(self, **fields: Any) -> RequestRecord:
         record = RequestRecord(
@@ -746,9 +770,7 @@ class MemoryKnowlab:
             prev = by_mid.get(rec.method_id)
             if prev is None or rec.version > prev.version:
                 by_mid[rec.method_id] = rec
-        return sorted(
-            by_mid.values(), key=lambda r: (r.created_at, str(r.method_id))
-        )
+        return sorted(by_mid.values(), key=lambda r: (r.created_at, str(r.method_id)))
 
     # ---------- 测试中的问题 ----------
     async def add_questions(
@@ -1732,3 +1754,26 @@ async def platform_draft(
             version=str(max((e.version for e in experts), default=0) + 1),
             manifest=manifest_doc,
         )
+
+
+async def authorize_test(svc, draft, budget="20"):
+    """The author delegates this test separately, even for platform drafts."""
+    from app.application.services.knowbot_platform import KnowbotPlatformService
+    from app.domain.knowbots.platform_grants import LightAcceptanceIn, PlatformTestIn
+
+    platform = KnowbotPlatformService(svc.repo, now=svc.now)
+    request = await svc.repo.get_request(draft.request_id)
+    grant = await platform.ask_platform_test(
+        request.owner_subject,
+        str(draft.id),
+        PlatformTestIn(agree=True, budget_limit=budget),
+    )
+    return await platform.decide_test(
+        str(grant.id), LightAcceptanceIn(accepted=True), "intake-operator"
+    )
+
+
+async def entrusted_draft(svc, *args, **kwargs):
+    draft = await platform_draft(svc, *args, **kwargs)
+    await authorize_test(svc, draft)
+    return draft

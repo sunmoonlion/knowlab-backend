@@ -10,7 +10,7 @@
 运营只看得到作者授权给平台的那几步（SDD 0046 第四节，`operator_view`）：
 - 作者请了平台孵化（还有效的孵化授权）：创意各版本、正式受理单、平台孵化的准专家与
   平台测试；
-- 作者交平台测某一位准专家（测试授权，含测完的）：只有这一位准专家与平台测的那几次，
+- 作者交平台测某一位准专家（本次授权在效）：只有这一位准专家与平台测的那几次，
   看不到创意、之前的草稿与问答；
 - 作者交审了的那一版（本人授权审核员看这次交付，SDD 0046 第五节）：这一版专家、它的
   准专家（清单）与测试（自助测的只有结论没有报告；平台重跑的有结论）；
@@ -143,7 +143,6 @@ def operator_view(life: Life, now: datetime) -> Life | None:
         and (g.expires_at is None or g.expires_at > now)
         and g.draft_id is not None
     }
-    actually_tested = {t.draft_id for t in life.tests if t.mode == "platform"}
     # 作者交审了、还在审、给审核员的授权还在的那几版：这一版的准专家（审核员要看
     # 清单）与测试、重跑（SDD 0046 第五节）。审完（过、不过、撤回）授权撤了，运营只留
     # 上架与停用要的那一行摘要，不再给清单与测试
@@ -155,10 +154,7 @@ def operator_view(life: Life, now: datetime) -> Life | None:
     drafts = tuple(
         d
         for d in life.drafts
-        if (incubating and d.mode == "platform")
-        or d.id in tested
-        or d.id in actually_tested
-        or d.id in submitted
+        if (incubating and d.mode == "platform") or d.id in tested or d.id in submitted
     )
     delivered = any(
         e.listed_at is not None or life.open_delivery(e.id) is not None
@@ -214,6 +210,11 @@ class KnowbotBoard:
     ) -> None:
         self.repo = repo
         self.now = now
+
+    async def staff_lives(self, job: str, actor_id: uuid.UUID | None) -> list[Life]:
+        return await self._assemble(
+            await self.repo.staff_requests(self.now(), job, actor_id)
+        )
 
     async def lives(
         self, owner_subject: str | None = None, *, operator: bool = False
@@ -447,14 +448,9 @@ def lab_test_items(
         for draft in reversed(life.drafts):
             if (
                 draft.status == "pending_test"
-                and (
-                    draft.mode == "platform"
-                    or any(
-                        g.kind == "test"
-                        and g.draft_id == draft.id
-                        and g.status == "active"
-                        for g in life.grants
-                    )
+                and any(
+                    g.kind == "test" and g.draft_id == draft.id and g.status == "active"
+                    for g in life.grants
                 )
                 and draft.version not in life.expert_versions()
                 and review_state(draft.user_review) not in ("pending", "not_ok")

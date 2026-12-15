@@ -27,6 +27,7 @@ from tests.knowbot_fakes import (
     FakeRuntime,
     MemoryKnowlab,
     all_clear,
+    entrusted_draft,
     manifest,
     own_computer,
     platform_draft,
@@ -63,7 +64,7 @@ async def _accepted(svc: KnowbotCreationService, **body):
 
 async def _reviewed_draft(svc: KnowbotCreationService, **body):
     request = await _accepted(svc, **body)
-    draft = await platform_draft(svc, str(request.id), manifest())
+    draft = await entrusted_draft(svc, str(request.id), manifest())
     await svc.review_rules(str(draft.id), "admin-1")
     return request, draft
 
@@ -212,7 +213,7 @@ async def test_the_user_reviews_a_draft_before_it_is_tested(parts):
         await svc.start_test(str(draft.id), budget_limit="20", timeout_seconds=600)
     assert raised.value.code == "review_rejected"
     # 再孵化：新准专家，版本号不变、修订号加一
-    again = await platform_draft(svc, str(request.id), manifest())
+    again = await entrusted_draft(svc, str(request.id), manifest())
     assert (again.version, again.revision) == ("1", 2)
     await svc.request_user_review(str(again.id), "admin-1")
     await svc.answer_user_review(OWNER, str(again.id), UserReviewIn(ok=True))
@@ -265,7 +266,7 @@ async def test_a_platform_test_runs_on_the_authors_computer(parts):
 async def test_rules_must_be_reviewed_before_testing(parts):
     svc, *_ = parts
     request = await _accepted(svc)
-    draft = await platform_draft(svc, str(request.id), manifest())
+    draft = await entrusted_draft(svc, str(request.id), manifest())
     with pytest.raises(ConcurrencyConflictError) as raised:
         await svc.start_test(str(draft.id), budget_limit="20", timeout_seconds=600)
     assert raised.value.code == "rules_not_reviewed"
@@ -292,7 +293,7 @@ async def test_a_failed_test_ends_the_draft_and_a_new_draft_follows(parts):
 async def test_only_one_test_runs_per_knowbot(parts):
     svc, *_ = parts
     request, draft = await _reviewed_draft(svc)
-    other = await platform_draft(svc, str(request.id), manifest())
+    other = await entrusted_draft(svc, str(request.id), manifest())
     await svc.review_rules(str(other.id), "admin-1")
     await svc.start_test(str(draft.id), budget_limit="20", timeout_seconds=600)
     with pytest.raises(ConcurrencyConflictError) as raised:
@@ -304,7 +305,7 @@ async def test_only_one_test_runs_per_knowbot(parts):
 async def test_a_draft_whose_version_is_taken_is_not_tested(parts):
     svc, _, runtime, _ = parts
     request, draft = await _reviewed_draft(svc)
-    spare = await platform_draft(svc, str(request.id), manifest())  # 也冲第 1 版
+    spare = await entrusted_draft(svc, str(request.id), manifest())  # 也冲第 1 版
     await svc.review_rules(str(spare.id), "admin-1")
     test = await svc.start_test(str(draft.id), budget_limit="20", timeout_seconds=600)
     runtime.results[test.run_id] = result(test.run_id, "passed")

@@ -10,7 +10,7 @@
 工作稿、AI 孵化的各轮与缺口、自助测试与报告不列，按编号来也是 404。平台测试也在作者的
 账号下、他的电脑上跑（decisions ⑯）。
 
-点任何一条进同一个名称的详情页：顶上一行摘要，下面按时间排的记录。身份依赖写在服务前面：
+详情只展示本次经办事项内的摘要与记录。身份依赖写在服务前面：
 先认人，再开数据库会话。
 """
 
@@ -22,12 +22,13 @@ from dataclasses import replace
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import (
+    ForbiddenError,
     NotFoundError,
 )
 from app.application.ports.knowbots import DraftRecord
@@ -36,7 +37,6 @@ from app.application.services.knowbot_board import (
     KnowbotBoard,
     Life,
     acceptance_items,
-    admin_counts,
     delivery_items,
     incubation_items,
     lab_test_items,
@@ -66,6 +66,12 @@ from app.application.services.knowbot_proposals import KnowbotProposalService
 from app.application.services.knowbot_questions import AnswerIn, KnowbotQuestionService
 from app.application.services.knowbot_service import KnowbotCreationService, parse_id
 from app.application.services.knowbot_workdraft import KnowbotWorkdraftService
+from app.application.services.lab_desk import (
+    AssignmentChange,
+    LabDesk,
+    changed,
+    unavailable,
+)
 from app.application.services.method_drafts import (
     BindGapResolutionIn,
     CreateMethodDraftIn,
@@ -119,9 +125,9 @@ from app.domain.knowbots.workdraft import STEP_ID, MethodTemplate
 from app.domain.security import Principal
 from app.domain.security.staff_policy import PAGES
 from app.infrastructure.repositories.knowbots import SqlKnowlabRepository
+from app.infrastructure.security.staff import check_case
 from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints.knowbot_views import (
-    answered_view,
     delivery_view,
     draft_view,
     expert_view,
@@ -484,22 +490,132 @@ class StartTestIn(BaseModel):
 Column = Literal["acceptance", "incubation", "tests", "delivery"]
 
 
+def _desk(board: KnowbotBoard, admin: Principal) -> LabDesk:
+    def can_review(delivery_id: UUID) -> bool:
+        try:
+            check_case(admin, "review_delivery", {"delivery_id": str(delivery_id)})
+        except ForbiddenError:
+            return False
+        return True
+
+    return LabDesk(board, admin, can_review)
+
+
+async def assigned_admin(admin: Admin, board: Board, request: Request) -> Principal:
+    try:
+        await _desk(board, admin).require(
+            request.path_params,
+            write=request.method != "GET",
+            operation=request.scope["endpoint"].__name__,
+            assignment=request.headers.get("X-Lab-Assignment"),
+        )
+    except ValueError:
+        raise unavailable() from None
+    return admin
+
+
+Assigned = Annotated[Principal, Depends(assigned_admin)]
+
+
+@admin_router.get("/knowbot-assignments")
+async def lab_queue(
+    admin: Admin,
+    board: Board,
+    view: Literal["mine", "available", "supervise"] = "mine",
+    column: Column | None = None,
+    request_id: UUID | None = None,
+    kind: Literal["incubate", "test", "rules", "return", "review", "retry"]
+    | None = None,
+    due: Literal["dated", "undated"] | None = None,
+    assigned: bool | None = None,
+    after: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 8,
+) -> JSONResponse:
+    """Dashboard and stage pages. Re-check eligibility on every cursor request."""
+    desk = _desk(board, admin)
+    if (view == "supervise") != desk.manager:
+        raise unavailable()
+    candidates = await desk.items(assigned_only=view == "mine")
+    now = board.now()
+    rows = [
+        i
+        for i in candidates
+        if (column is None or column == i.stage)
+        and (request_id is None or i.life.request.id == request_id)
+        and (kind is None or kind == i.kind)
+        and (due is None or (due == "dated") == (i.deadline is not None))
+        and (assigned is None or assigned == i.assigned(now))
+        and (
+            desk.manager
+            or (view == "mine" and i.mine(admin, now))
+            or (view == "available" and not i.assigned(now))
+        )
+    ]
+    if after is not None:
+        cursor = next((n for n, row in enumerate(rows) if row.id == after), None)
+        if cursor is None:
+            raise changed()
+        rows = rows[cursor + 1 :]
+    page = rows[:limit]
+    return _ok(
+        {
+            "items": [
+                i.summary(now)
+                | (
+                    {"target": i.target(), "title": i.life.request.title}
+                    if view == "mine"
+                    else {}
+                )
+                for i in page
+            ],
+            "next": str(page[-1].id) if len(rows) > limit else None,
+        }
+    )
+
+
+@admin_router.post("/knowbot-assignments/{request_id}")
+async def change_assignment(
+    admin: Admin, board: Board, request_id: UUID, body: AssignmentChange
+) -> JSONResponse:
+    event = await _desk(board, admin).change(request_id, body)
+    return _ok({"operation_id": str(event.operation_id), "revision": event.revision})
+
+
 @admin_router.get("/knowbot-counts")
 async def counts(admin: Admin, board: Board) -> JSONResponse:
-    """左边栏旁的数：每栏「等我们」的条数。"""
-    totals = admin_counts(await board.lives(operator=True))
-    visible = {
-        column: total
-        for column, total in totals.items()
-        if admin.roles[0] in PAGES.get(column, ())
-    }
-    return _ok({"counts": visible})
+    mine = await _desk(board, admin).mine()
+    return _ok(
+        {
+            "counts": {
+                key: sum(i.stage == key for i in mine)
+                for key, allowed in PAGES.items()
+                if admin.roles[0] in allowed
+            }
+        }
+    )
 
 
 @admin_router.get("/knowbot-board/{column}")
-async def board_column(_: Admin, board: Board, column: Column) -> JSONResponse:
-    """一栏的全部条目，每条带大类（category）；两端按大类分组。"""
-    lives = await board.lives(operator=True)
+async def board_column(
+    admin: Admin,
+    board: Board,
+    column: Column,
+    target: Annotated[str | None, Query(max_length=96)] = None,
+    item_id: UUID | None = None,
+) -> JSONResponse:
+    # Legacy links without an ID can resolve only one matching assignment.
+    assigned = [
+        i
+        for i in await _desk(board, admin).mine()
+        if i.stage == column
+        and i.kind != "rules"
+        and (item_id is None or i.id == item_id)
+        and (target is None or i.target() == target)
+    ]
+    if len(assigned) != 1:
+        return _ok({"column": column, "items": []})
+    selected = assigned[0]
+    lives = [selected.life]
     items: list[dict[str, Any]] = []
     if column == "acceptance":
         for category, life, version in acceptance_items(lives):
@@ -517,7 +633,7 @@ async def board_column(_: Admin, board: Board, column: Column) -> JSONResponse:
                 | {
                     "category": category,
                     "acceptance_kind": "light",
-                    "draft": draft_view(draft, life, admin=True),
+                    "draft": draft_view(draft, life, admin=True) | {"rule_sources": []},
                     "grant": grant_view(grant, now, admin=True),
                 }
             )
@@ -549,37 +665,68 @@ async def board_column(_: Admin, board: Board, column: Column) -> JSONResponse:
                 | {"category": category}
                 | expert_view(expert, life, admin=True)
             )
+    if column == "acceptance":
+        assert selected.event
+        for row in items:
+            row["assignment"] = str(selected.event.operation_id)
+    for row in items:
+        row["item_id"] = str(selected.id)
+        if column == "tests" and row["draft"]:
+            row["draft"]["rule_sources"] = []
     return _ok({"column": column, "items": items})
 
 
 @admin_router.get("/knowbot-requests/{request_id}")
 async def request_detail(
-    _: Admin,
+    admin: Admin,
     svc: Service,
     board: Board,
-    questions: Questions,
     request_id: ItemId,
+    item_id: UUID | None = None,
 ) -> JSONResponse:
-    """一个名称的详情页（管理端看的：平台模式的那几步）；孵化要看的：平台测试中答过的
-    问题。"""
-    life = await board.life(request_id, operator=True)
-    shown_draft_ids = {d.id for d in life.drafts}
-    return _ok(
-        await _detail(life, svc, admin=True)
-        | {
-            # 测试中答过的：只取运营视图里的准专家
-            "answered": [
-                answered_view(q, admin=True)
-                for q in await questions.answered(life.request.id)
-                if q.draft_id in shown_draft_ids
-            ],
-        }
-    )
+    """Never combine multiple mandates on a shared application into one response."""
+    try:
+        rid = UUID(request_id)
+    except ValueError:
+        raise unavailable() from None
+    matches = [
+        i
+        for i in await _desk(board, admin).mine(rid)
+        if item_id is None or i.id == item_id
+    ]
+    if len(matches) > 1:
+        raise changed()
+    if not matches:
+        raise unavailable()
+    item = matches[0]
+    detail = await _detail(item.life, svc, admin=True)
+    if item.stage == "delivery":
+        # Delivery needs the conclusion and the test number only.
+        for test in detail["tests"]:
+            for key in (
+                "run_id",
+                "budget_limit",
+                "timeout_seconds",
+                "started_by",
+                "error",
+                "progress",
+                "run_status",
+                "run_running_since",
+                "run_blocked",
+                "test_set_version",
+                "evidence",
+                "report",
+            ):
+                test[key] = None
+    if item.kind == "test":
+        for draft in detail["drafts"]:
+            draft["rule_sources"] = []
+    return _ok(detail | {"answered": []})
 
 
 @admin_router.post("/knowbot-requests/{request_id}/versions/{version}/acceptance")
 async def accept(
-    admin: Admin,
+    admin: Assigned,
     body: AcceptanceIn,
     svc: Service,
     request_id: ItemId,
@@ -627,7 +774,7 @@ async def _operator_workdraft(
 
 @admin_router.get("/knowbot-requests/{request_id}/workdraft")
 async def operator_workdraft(
-    _: Admin, workdrafts: Workdrafts, props: Proposals, request_id: ItemId
+    _: Assigned, workdrafts: Workdrafts, props: Proposals, request_id: ItemId
 ) -> JSONResponse:
     """平台孵化的工作稿（孵化授权已生效才看得到）：格子、出处、运营的提议。"""
     return _ok(await _operator_workdraft(request_id, workdrafts, props))
@@ -635,7 +782,7 @@ async def operator_workdraft(
 
 @admin_router.post("/knowbot-requests/{request_id}/workdraft/proposals")
 async def propose(
-    admin: Admin,
+    admin: Assigned,
     body: ProposalsIn,
     workdrafts: Workdrafts,
     props: Proposals,
@@ -652,7 +799,7 @@ async def propose(
     "/knowbot-requests/{request_id}/workdraft/proposals/{proposal_id}/withdraw"
 )
 async def withdraw_proposal(
-    _: Admin,
+    _: Assigned,
     workdrafts: Workdrafts,
     props: Proposals,
     request_id: ItemId,
@@ -665,7 +812,7 @@ async def withdraw_proposal(
 
 @admin_router.get("/knowbot-requests/{request_id}/workdraft/preview")
 async def operator_preview(
-    _: Admin, workdrafts: Workdrafts, request_id: ItemId
+    _: Assigned, workdrafts: Workdrafts, request_id: ItemId
 ) -> JSONResponse:
     """编出的清单与出不了版本的地方（不出版本）。"""
     manifest, problems, version, token = await workdrafts.operator_preview(request_id)
@@ -685,7 +832,7 @@ class OperatorPublishIn(BaseModel):
 
 @admin_router.post("/knowbot-requests/{request_id}/workdraft/publish")
 async def operator_publish(
-    _: Admin, workdrafts: Workdrafts, request_id: ItemId, body: OperatorPublishIn
+    _: Assigned, workdrafts: Workdrafts, request_id: ItemId, body: OperatorPublishIn
 ) -> JSONResponse:
     """平台模式出一版（decisions 10-29）：准专家记平台；最新一版创意要正式受理过，
     出处照样只认作者原话与作者接受的。"""
@@ -704,7 +851,7 @@ async def operator_publish(
 
 @admin_router.get("/knowbot-requests/{request_id}/workdraft/incubations")
 async def operator_rounds(
-    _: Admin,
+    _: Assigned,
     incubations: Incubations,
     request_id: ItemId,
     before: Annotated[int | None, Query(ge=1)] = None,
@@ -726,7 +873,7 @@ async def operator_rounds(
 
 @admin_router.post("/knowbot-requests/{request_id}/workdraft/incubations")
 async def operator_round(
-    _: Admin, body: OperatorRoundIn, incubations: Incubations, request_id: ItemId
+    _: Assigned, body: OperatorRoundIn, incubations: Incubations, request_id: ItemId
 ) -> JSONResponse:
     """运营发起一轮 AI：在作者的账号、作者上次用的电脑上、用作者的 key 跑，上限是作者
     请平台孵化时设的（decisions ⑯）；建议直接给作者处理。"""
@@ -744,7 +891,7 @@ async def operator_round(
 
 @admin_router.post("/knowbot-grants/{grant_id}/decision")
 async def decide_platform_test(
-    admin: Admin, body: LightAcceptanceIn, platform: Platform, grant_id: ItemId
+    admin: Assigned, body: LightAcceptanceIn, platform: Platform, grant_id: ItemId
 ) -> JSONResponse:
     """轻受理：接这一次平台测试（进测试栏待发起）或不接（写理由）。"""
     grant = await platform.decide_test(grant_id, body, admin.subject)
@@ -753,7 +900,7 @@ async def decide_platform_test(
 
 @admin_router.post("/knowbot-requests/{request_id}/hand-back", status_code=204)
 async def hand_back(
-    admin: Admin, platform: Platform, request_id: ItemId
+    admin: Assigned, platform: Platform, request_id: ItemId
 ) -> Response:
     """平台孵化做完，把草稿交还作者：孵化授权结束，名称转自助。"""
     await platform.hand_back(request_id, admin.subject)
@@ -761,7 +908,7 @@ async def hand_back(
 
 
 @admin_router.post("/knowbot-drafts/{draft_id}/review-request", status_code=204)
-async def request_review(admin: Admin, svc: Service, draft_id: ItemId) -> Response:
+async def request_review(admin: Assigned, svc: Service, draft_id: ItemId) -> Response:
     """请用户审核这位准专家（web端「审核」里一条待办）。"""
     await svc.operator_draft(draft_id)
     await svc.request_user_review(draft_id, admin.subject)
@@ -769,7 +916,9 @@ async def request_review(admin: Admin, svc: Service, draft_id: ItemId) -> Respon
 
 
 @admin_router.get("/knowbot-drafts/{draft_id}/manifest")
-async def draft_manifest(admin: Admin, svc: Service, draft_id: ItemId) -> JSONResponse:
+async def draft_manifest(
+    admin: Assigned, svc: Service, draft_id: ItemId
+) -> JSONResponse:
     """这位准专家的清单原文：过程页里只读、可复制（SDD 0037）。"""
     found = await svc.operator_draft(draft_id)
     log.info("knowbot manifest read by=%s draft=%s", admin.subject, found.id)
@@ -777,7 +926,7 @@ async def draft_manifest(admin: Admin, svc: Service, draft_id: ItemId) -> JSONRe
 
 
 @admin_router.post("/knowbot-drafts/{draft_id}/rules-review", status_code=204)
-async def review_rules(admin: Admin, svc: Service, draft_id: ItemId) -> Response:
+async def review_rules(admin: Assigned, svc: Service, draft_id: ItemId) -> Response:
     """逐条核过规则出处（C-L1）；记下是谁核的。"""
     await svc.operator_draft(draft_id)
     await svc.review_rules(draft_id, admin.subject)
@@ -791,10 +940,29 @@ async def start_test(
     """拿这位准专家按用例跑一次：新编号。在作者上次自助测试的电脑与目录、用作者的 key
     跑（decisions ⑯），费用上限是作者在授权里设的；作者没有可用的电脑回 409
     author_has_no_computer，没授权（或授权不在了）回 409 not_authorised。"""
+    # The key and computer checks can involve remote services. Lock only when
+    # creating the run, then verify that this exact claim is still current.
+    desk = _desk(board, admin)
+
+    async def current():
+        return await desk.require(
+            {"draft_id": draft_id}, write=False, operation="start_test", assignment=None
+        )
+
+    try:
+        selected = await current()
+    except ValueError:
+        raise unavailable() from None
+
+    async def recheck() -> None:
+        if (await current()).event != selected.event:
+            raise changed()
+
     test = await svc.start_test(
         draft_id,
         timeout_seconds=body.timeout_seconds,
         starter=admin.subject,
+        recheck_assignment=recheck,
     )
     life = await board.life(str(test.request_id), operator=True)
     return _ok({"test": test_view(test, life, admin=True)}, status_code=201)
@@ -802,16 +970,17 @@ async def start_test(
 
 @admin_router.post("/knowbot-tests/{test_id}/refresh")
 async def refresh(
-    _: Admin, svc: Service, board: Board, test_id: ItemId
+    _: Assigned, svc: Service, board: Board, test_id: ItemId
 ) -> JSONResponse:
     await svc.operator_test(test_id)
     test = await svc.refresh(test_id)
-    life = await board.life(str(test.request_id), operator=True)
+    # Finishing a test can end the grant. Only return the action's own result.
+    life = await board.life(str(test.request_id))
     return _ok({"test": test_view(test, life, admin=True)})
 
 
 @admin_router.post("/knowbot-tests/{test_id}/reset", status_code=204)
-async def reset(_: Admin, svc: Service, test_id: ItemId) -> Response:
+async def reset(_: Assigned, svc: Service, test_id: ItemId) -> Response:
     """超时还没结论：记平台出错（超时）结束这一次，准专家回到待测。"""
     await svc.operator_test(test_id)
     await svc.reset_stuck(test_id)
@@ -819,7 +988,7 @@ async def reset(_: Admin, svc: Service, test_id: ItemId) -> Response:
 
 
 @admin_router.get("/knowbot-tests/{test_id}/outputs")
-async def test_outputs(admin: Admin, svc: Service, test_id: ItemId) -> JSONResponse:
+async def test_outputs(admin: Assigned, svc: Service, test_id: ItemId) -> JSONResponse:
     """这次测试每条用例的成稿与各步交回物：测试人员验证这一稿用（SDD 0037）。"""
     test, request = await svc.operator_test(test_id)
     if test.mode == "rerun":
@@ -852,10 +1021,9 @@ async def _verify_operator_delivery(board: KnowbotBoard, delivery_id: str) -> No
 
 @admin_router.post("/knowbot-experts/{expert_id}/return")
 async def return_expert(
-    admin: Admin, experts: Experts, board: Board, expert_id: ItemId
+    admin: Assigned, experts: Experts, expert_id: ItemId
 ) -> JSONResponse:
     """交回：把这一版通知用户（用户同意门开始）。"""
-    await _verify_operator_expert(board, expert_id)
     found = await experts.return_to_user(expert_id, admin.subject)
     return _ok({"expert_id": str(found.id), "stage": stage_of(found)})
 
@@ -884,7 +1052,7 @@ async def categories(_: Admin) -> JSONResponse:
 
 @admin_router.post("/knowbot-deliveries/{delivery_id}/rerun")
 async def start_rerun(
-    admin: Admin, deliveries: Deliveries, board: Board, delivery_id: ItemId
+    admin: Assigned, deliveries: Deliveries, board: Board, delivery_id: ItemId
 ) -> JSONResponse:
     """平台发起重跑（公开、自助测的）：在作者的账号下、作者的电脑上、用作者的 key 跑
     （decisions ⑯）。"""
@@ -895,7 +1063,7 @@ async def start_rerun(
 
 @admin_router.post("/knowbot-deliveries/{delivery_id}/review")
 async def review_delivery(
-    admin: Admin,
+    admin: Assigned,
     body: DeliveryReviewIn,
     deliveries: Deliveries,
     board: Board,
@@ -914,7 +1082,7 @@ class VoidBody(BaseModel):
 
 @admin_router.post("/knowbot-deliveries/{delivery_id}/void")
 async def void_delivery(
-    admin: Admin,
+    admin: Assigned,
     body: VoidBody,
     deliveries: Deliveries,
     board: Board,
@@ -928,7 +1096,7 @@ async def void_delivery(
 
 @admin_router.post("/knowbot-deliveries/{delivery_id}/deliver")
 async def retry_delivery(
-    _: Admin, deliveries: Deliveries, board: Board, delivery_id: ItemId
+    _: Assigned, deliveries: Deliveries, board: Board, delivery_id: ItemId
 ) -> JSONResponse:
     """重试交付：审过了、上次交 knowmart 没成功的。"""
     await _verify_operator_delivery(board, delivery_id)
@@ -947,15 +1115,35 @@ async def stop_expert(
 
 
 @admin_router.get("/knowbot-questions")
-async def open_questions(_: Admin, questions: Questions) -> JSONResponse:
-    """测试中还没回答的问题：在我们这里的，和转给用户、用户还没答的。"""
-    items = await questions.operator_queue()
+async def open_questions(
+    admin: Admin,
+    questions: Questions,
+    board: Board,
+    target: Annotated[str | None, Query(max_length=96)] = None,
+    item_id: UUID | None = None,
+) -> JSONResponse:
+    """同一岗位的其他代测轮次不随本页取回。"""
+    tests = [
+        t
+        for i in await _desk(board, admin).mine()
+        if i.stage == "tests" and (item_id is None or item_id == i.id)
+        for t in i.life.tests
+        if target is None or str(t.id) == target
+    ]
+    if len(tests) != 1:
+        return _ok({"questions": []})
+    test = tests[0]
+    items = [
+        (q, d, r)
+        for q, d, r in await questions.operator_queue(test.draft_id)
+        if (d.id, q.run_id) == (test.draft_id, test.run_id)
+    ]
     return _ok({"questions": [question_view(q, d, r, admin=True) for q, d, r in items]})
 
 
 @admin_router.post("/knowbot-questions/{question_id}/answer")
 async def answer_question(
-    _: Admin, body: AnswerBody, questions: Questions, question_id: ItemId
+    _: Assigned, body: AnswerBody, questions: Questions, question_id: ItemId
 ) -> JSONResponse:
     """工具审批，和写了理由改派给我们的跑法问题，由我们答；别的归用户（C-L1）。"""
     found = await questions.answer_as_operator(question_id, body.given())
@@ -964,7 +1152,7 @@ async def answer_question(
 
 @admin_router.post("/knowbot-questions/{question_id}/take", status_code=204)
 async def question_take(
-    _: Admin, body: TakeBody, questions: Questions, question_id: ItemId
+    _: Assigned, body: TakeBody, questions: Questions, question_id: ItemId
 ) -> Response:
     """运营写一句理由，把一条归用户的问题改派给自己（只限跑法问题）。"""
     await questions.take(question_id, body.reason)
@@ -973,7 +1161,7 @@ async def question_take(
 
 @admin_router.post("/knowbot-questions/{question_id}/to-user", status_code=204)
 async def question_to_user(
-    _: Admin, questions: Questions, question_id: ItemId
+    _: Assigned, questions: Questions, question_id: ItemId
 ) -> Response:
     await questions.to_user(question_id)
     return Response(status_code=204, headers=NO_STORE)
@@ -1438,9 +1626,7 @@ async def list_method_variants(
     )
 
 
-@web_router.post(
-    "/method-units/{method_id}/formal-versions/{version}/rebind-variants"
-)
+@web_router.post("/method-units/{method_id}/formal-versions/{version}/rebind-variants")
 async def rebind_method_variants(
     principal: User,
     drafts: MethodDrafts,

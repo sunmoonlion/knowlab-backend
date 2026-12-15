@@ -25,6 +25,7 @@ from tests.knowbot_fakes import (
     FakeRuntime,
     MemoryKnowlab,
     accepted_request,
+    entrusted_draft,
     manifest,
     own_computer,
     platform_draft,
@@ -193,7 +194,7 @@ async def world():
     )
     svc = KnowbotCreationService(repo, runtime, on_refresh=asks.resend, test_data=data)
     request = await accepted_request(svc)
-    draft = await platform_draft(svc, str(request.id), manifest())
+    draft = await entrusted_draft(svc, str(request.id), manifest())
     await svc.review_rules(str(draft.id), "admin-1")
     test = await svc.start_test(str(draft.id), budget_limit="20", timeout_seconds=600)
     runtime.results[test.run_id] = asking(test.run_id)
@@ -576,7 +577,7 @@ async def test_changed_case_requires_new_material_confirmation(world):
     rid = str(draft.request_id)
     new = await svc.revise(OWNER, rid, revision)
     await svc.accept(rid, new.version, all_clear(), "admin-test")
-    revised_draft = await platform_draft(svc, rid, manifest(), new.version)
+    revised_draft = await entrusted_draft(svc, rid, manifest(), new.version)
     await svc.review_rules(str(revised_draft.id), "admin-test")
     await svc.start_test(str(revised_draft.id), budget_limit="20", timeout_seconds=600)
     sent = runtime.started[-1][1].cases[0]

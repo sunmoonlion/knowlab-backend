@@ -12,6 +12,7 @@ from tests.test_knowbot_creation_routes import (  # noqa: F401
     ALL_CLEAR,
     WEB,
     WEB_SID,
+    claim,
     client,
     wired,
 )
@@ -48,6 +49,7 @@ async def test_switching_through_the_api(wired) -> None:  # noqa: F811
                 OWNER, str(draft.id), PlatformTestIn(agree=True, budget_limit="5")
             )
         ).id
+        await claim(c, "acceptance")
         [light] = [
             i
             for i in (await c.get("/api/admin/v1/knowbot-board/acceptance")).json()[
@@ -79,6 +81,8 @@ async def test_switching_through_the_api(wired) -> None:  # noqa: F811
         c.cookies.set(ADMIN_SID, "incubation")
         ok = await c.post(decision, json={"accepted": True}, headers=ADMIN)
         assert ok.json()["grant"]["state"] == "active"
+        assert await queues() == (0, 0, [])
+        await claim(c, "tests")
         assert await queues() == (0, 1, ["to_start"])
     assert repo.requests[next(iter(repo.requests))].owner_subject == OWNER
 
@@ -97,7 +101,12 @@ async def test_hand_back_through_the_api(wired) -> None:  # noqa: F811
         )
         c.cookies.set(ADMIN_SID, "incubation")
         req = f"/api/admin/v1/knowbot-requests/{rid}"
-        await c.post(f"{req}/versions/1/acceptance", json=ALL_CLEAR, headers=ADMIN)
+        await claim(c, "acceptance")
+        assert (
+            await c.post(f"{req}/versions/1/acceptance", json=ALL_CLEAR, headers=ADMIN)
+        ).status_code == 201
+        assert (await c.get(req)).status_code == 404
+        await claim(c, "incubation")
         assert (await c.post(f"{req}/hand-back", headers=ADMIN)).status_code == 204
         assert (await c.get(req)).status_code == 404
         assert repo.requests[next(iter(repo.requests))].incubation_mode == "self"
@@ -130,7 +139,12 @@ async def test_operators_propose_and_publish_through_the_api(wired) -> None:  # 
         )
         req = f"/api/admin/v1/knowbot-requests/{rid}"
         assert (await c.get(f"{req}/workdraft")).status_code == 404  # 还没受理
-        await c.post(f"{req}/versions/1/acceptance", json=ALL_CLEAR, headers=ADMIN)
+        await claim(c, "acceptance")
+        assert (
+            await c.post(f"{req}/versions/1/acceptance", json=ALL_CLEAR, headers=ADMIN)
+        ).status_code == 201
+        assert (await c.get(req)).status_code == 404
+        await claim(c, "incubation")
         from app.application.services.knowbot_workdraft import KnowbotWorkdraftService
 
         await KnowbotWorkdraftService(repo).save(

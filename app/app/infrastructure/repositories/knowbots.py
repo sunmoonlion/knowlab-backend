@@ -8,6 +8,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any, cast
 
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
 from app.application.ports.knowbots import (
     AcceptanceRecord,
+    AssignmentEvent,
     DeliveryRecord,
     DraftRecord,
     ExpertRecord,
@@ -448,6 +450,10 @@ def _visible_requests():
     return select(KnowbotRequest).where(or_(~fixed_latest, other_draft, current_work))
 
 
+def _assignment(row: Any) -> AssignmentEvent:
+    return AssignmentEvent(**{k: row[k] for k in AssignmentEvent.__dataclass_fields__})
+
+
 class SqlKnowlabRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -467,6 +473,105 @@ class SqlKnowlabRepository:
             raise
         finally:
             self._depth -= 1
+
+    async def staff_requests(
+        self, now: datetime, job: str, actor_id: uuid.UUID | None
+    ) -> Sequence[RequestRecord]:
+        # Do not assemble personal applications for the staff desk. This first
+        # pass narrows candidates only. Live grants and item revisions are
+        # checked again before projecting any content or returning counts.
+        grant = KnowbotPlatformGrant
+        expert = KnowbotExpert
+        delivery = KnowbotDelivery
+        delegated = select(grant.id).where(
+            grant.request_id == KnowbotRequest.id,
+            grant.granted_by == KnowbotRequest.owner_subject,
+            grant.status.in_(("active", "pending")),
+            grant.ended_at.is_(None),
+            or_(grant.expires_at.is_(None), grant.expires_at > now),
+        )
+        if job in ("knowlab.testing", "knowlab.delivery"):
+            delegated = delegated.where(grant.kind == "test", grant.status == "active")
+        eligible = delegated.exists()
+        if job in ("knowlab.delivery", "knowlab.manager"):
+            eligible = or_(
+                eligible,
+                select(expert.id)
+                .where(
+                    expert.request_id == KnowbotRequest.id,
+                    expert.needs_return.is_(True),
+                    expert.returned_at.is_(None),
+                )
+                .exists(),
+                select(delivery.id)
+                .where(
+                    delivery.request_id == KnowbotRequest.id,
+                    delivery.status.in_(("reviewing", "approved")),
+                    delivery.delivered_at.is_(None),
+                )
+                .exists(),
+            )
+        query = _visible_requests().where(eligible)
+        if actor_id is not None:
+            query = query.where(
+                KnowbotRequest.id.in_(
+                    text("""
+                SELECT a.request_id FROM knowbot_assignment_event a
+                WHERE a.actor_id=:operator AND a.job=:job
+                  AND a.action='claim' AND a.expires_at>:at
+                  AND NOT EXISTS (
+                    SELECT FROM knowbot_assignment_event b
+                    WHERE b.item_id=a.item_id AND b.revision>a.revision
+                  )
+            """).bindparams(operator=actor_id, job=job, at=now)
+                )
+            )
+        rows = await self.session.scalars(
+            query.execution_options(populate_existing=True)
+        )
+        return [_request(row) for row in rows]
+
+    async def latest_assignments(
+        self, request_ids: Collection[uuid.UUID]
+    ) -> Sequence[AssignmentEvent]:
+        if not request_ids:
+            return []
+        rows = await self.session.execute(
+            text("""
+                SELECT DISTINCT ON (item_id) * FROM knowbot_assignment_event
+                WHERE request_id = ANY(CAST(:ids AS uuid[]))
+                ORDER BY item_id, revision DESC
+            """),
+            {"ids": list(request_ids)},
+        )
+        return [_assignment(row) for row in rows.mappings()]
+
+    async def assignment_receipt(
+        self, operation_id: uuid.UUID
+    ) -> AssignmentEvent | None:
+        result = await self.session.execute(
+            text("SELECT * FROM knowbot_assignment_event WHERE operation_id=:op"),
+            {"op": operation_id},
+        )
+        row = result.mappings().one_or_none()
+        return _assignment(row) if row is not None else None
+
+    async def record_assignment(self, event: AssignmentEvent) -> None:
+        # Only server-defined dataclass fields become column names.
+        values = asdict(event)
+        columns = ", ".join(values)
+        params = ", ".join(f":{key}" for key in values)
+        saved = await self.session.execute(
+            text(
+                f"INSERT INTO knowbot_assignment_event ({columns}) VALUES ({params}) "
+                "ON CONFLICT DO NOTHING RETURNING revision"
+            ),
+            values,
+        )
+        if saved.scalar_one_or_none() is None:
+            raise ConcurrencyConflictError(
+                "Assignment changed", code="assignment_changed"
+            )
 
     async def create_request(
         self,
@@ -694,7 +799,9 @@ class SqlKnowlabRepository:
         query = select(KnowbotPlatformGrant).where(KnowbotPlatformGrant.id == grant_id)
         if for_update:
             query = query.with_for_update()
-        row = (await self.session.execute(query)).scalar_one_or_none()
+        row = (
+            await self.session.execute(query.execution_options(populate_existing=True))
+        ).scalar_one_or_none()
         return None if row is None else _grant(row)
 
     async def list_grants(
@@ -2114,9 +2221,9 @@ class SqlKnowlabRepository:
                             == "knowlab/formal-method/v1"
                         )
                         & (
-                            KnowbotMethodVersion.provenance["variant"][
-                                "variant_of"
-                            ]["method_id"]
+                            KnowbotMethodVersion.provenance["variant"]["variant_of"][
+                                "method_id"
+                            ]
                             .as_string()
                             .is_(None)
                         )

@@ -42,7 +42,6 @@ from app.application.ports.knowbots import (
     RuntimeTestClient,
     TestRecord,
 )
-from app.application.services.knowbot_grants import live_incubation
 from app.domain.knowbots.drafts import ask_before_source, case_question_digest
 from app.domain.knowbots.lifecycle import ACTIVE_TESTS
 from app.domain.knowbots.test_run import CONTRACT, Answer, AnswersV1
@@ -147,27 +146,29 @@ class KnowbotQuestionService:
     async def _shown_to_operator(self, draft: DraftRecord) -> bool:
         grants = await self.repo.list_grants([draft.request_id])
         now = self.now()
-        if draft.mode == "platform" and live_incubation(grants, now):
-            return True
-        tests = await self.repo.list_tests(request_ids=[draft.request_id])
-        if any(
-            t.draft_id == draft.id and t.mode in ("platform", "rerun") for t in tests
-        ):
-            return True
         return any(
             g.kind == "test"
             and g.draft_id == draft.id
-            and g.status in ("pending", "active")
-            and (g.expires_at is None or g.expires_at > now)
+            and g.status == "active"
+            and g.ended_at is None
+            and g.expires_at is not None
+            and g.expires_at > now
             for g in grants
         )
 
     async def _open_questions(
-        self, *, operator: bool = False, owner_subject: str | None = None
+        self,
+        *,
+        operator: bool = False,
+        owner_subject: str | None = None,
+        draft_id: uuid.UUID | None = None,
     ) -> list[tuple[QuestionRecord, DraftRecord, RequestRecord, TestRecord]]:
         out = []
         for question in await self.repo.list_questions(
-            open_only=True, owner_subject=owner_subject, include_unsent=operator
+            open_only=True,
+            owner_subject=owner_subject,
+            include_unsent=operator,
+            draft_id=draft_id,
         ):
             test = await self._running(question)
             if test is None:
@@ -204,10 +205,16 @@ class KnowbotQuestionService:
     # ---------- 运营（管理端） ----------
     async def operator_queue(
         self,
+        draft_id: uuid.UUID | None = None,
     ) -> list[tuple[QuestionRecord, DraftRecord, RequestRecord]]:
         """运营要处理的：还没回答、没转给用户的；以及转给用户、用户还没答的（只看）。
         只有平台测试的。"""
-        return [(q, d, r) for q, d, r, _ in await self._open_questions(operator=True)]
+        return [
+            (q, d, r)
+            for q, d, r, _ in await self._open_questions(
+                operator=True, draft_id=draft_id
+            )
+        ]
 
     async def to_user(self, question_id: str) -> None:
         """改派给自己的，转回用户。"""

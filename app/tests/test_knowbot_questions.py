@@ -30,9 +30,9 @@ from tests.knowbot_fakes import (
     FakeRuntime,
     MemoryKnowlab,
     accepted_request,
+    entrusted_draft,
     manifest,
     own_computer,
-    platform_draft,
     result,
     waiting,
 )
@@ -53,7 +53,7 @@ async def testing():
     asks = KnowbotQuestionService(repo, runtime, now=clock)
     svc = KnowbotCreationService(repo, runtime, now=clock, on_refresh=asks.resend)
     request = await accepted_request(svc)
-    draft = await platform_draft(svc, str(request.id), manifest())
+    draft = await entrusted_draft(svc, str(request.id), manifest())
     await svc.review_rules(str(draft.id), "admin-1")
     run = await svc.start_test(str(draft.id), budget_limit="20", timeout_seconds=600)
     runtime.results[run.run_id] = waiting(run.run_id)

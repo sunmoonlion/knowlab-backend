@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from uuid import uuid4
+
 import httpx
 import pytest
 
@@ -30,6 +32,8 @@ from tests.knowbot_fakes import (
     FakeRuntime,
     MemoryKnowlab,
     accepted_request,
+    authorize_test,
+    entrusted_draft,
     manifest,
     own_computer,
     platform_draft,
@@ -72,8 +76,21 @@ def wired(monkeypatch: pytest.MonkeyPatch):
     directory(monkeypatch, "incubation", "testing", "delivery", "manager")
     admin = FakeAuthService(
         {
-            "incubation": staff_login(session("admin"), "incubation"),
-            "testing": staff_login(session("admin"), "testing"),
+            "incubation": staff_login(
+                session("admin"), "incubation", subject="operator"
+            ),
+            "other": staff_login(
+                session("admin").model_copy(
+                    update={
+                        "principal": session("admin").principal.model_copy(
+                            update={"actor_id": uuid4()}
+                        )
+                    }
+                ),
+                "incubation",
+                subject="other",
+            ),
+            "testing": staff_login(session("admin"), "testing", subject="operator"),
             "delivery": staff_login(
                 session("admin"), "delivery", subject="delivery-reviewer"
             ),
@@ -110,11 +127,25 @@ def client() -> httpx.AsyncClient:
     )
 
 
+QUEUE = "/api/admin/v1/knowbot-assignments"
+
+
+async def claim(c, stage, kind=None):
+    response = await c.get(QUEUE, params={"view": "available", "column": stage})
+    [item] = [i for i in response.json()["items"] if not kind or i["kind"] == kind]
+    body = {key: item[key] for key in ("item_id", "revision")}
+    body.update(action="claim", operation_id=str(uuid4()))
+    response = await c.post(QUEUE + "/" + item["request_id"], headers=ADMIN, json=body)
+    assert response.status_code == 200, response.text
+    c.headers["X-Lab-Assignment"] = response.json()["operation_id"]
+    return item, body
+
+
 async def _testing(svc: KnowbotCreationService, owner: str = OWNER):
     if owner != OWNER:
         own_computer(svc.repo, owner)  # type: ignore[arg-type]
     request = await accepted_request(svc, owner)
-    draft = await platform_draft(svc, str(request.id), manifest())
+    draft = await entrusted_draft(svc, str(request.id), manifest())
     await svc.review_rules(str(draft.id), "admin-1")
     test = await svc.start_test(str(draft.id), budget_limit="20", timeout_seconds=600)
     return request, draft, test
@@ -164,6 +195,7 @@ async def test_manager_cannot_do_operational_work(wired) -> None:
             refused = await c.post(path, json=body, headers=ADMIN)
             assert refused.status_code == 403, path
         c.cookies.set(ADMIN_SID, "testing")
+        await claim(c, "tests")
         refreshed = await c.post(
             f"/api/admin/v1/knowbot-tests/{test.id}/refresh", headers=ADMIN
         )
@@ -183,6 +215,7 @@ async def test_the_whole_life_through_the_api(wired, monkeypatch, tmp_path) -> N
 
         # 受理
         c.cookies.set(ADMIN_SID, "incubation")
+        await claim(c, "acceptance")
         assert (await c.get("/api/admin/v1/knowbot-counts")).json()["counts"][
             "acceptance"
         ] == 1
@@ -196,9 +229,10 @@ async def test_the_whole_life_through_the_api(wired, monkeypatch, tmp_path) -> N
         assert (await c.post(url, json=half, headers=ADMIN)).status_code == 422
         accepted = await c.post(url, json=ALL_CLEAR, headers=ADMIN)
         assert accepted.status_code == 201
-        assert (await c.post(url, json=ALL_CLEAR, headers=ADMIN)).status_code == 409
+        assert (await c.post(url, json=ALL_CLEAR, headers=ADMIN)).status_code == 404
 
         # 孵化
+        await claim(c, "incubation")
         [todo] = (await c.get("/api/admin/v1/knowbot-board/incubation")).json()["items"]
         assert (todo["category"], todo["latest_accepted"]) == ("todo", 1)
         made = await platform_draft(svc, request_id, manifest())
@@ -212,9 +246,16 @@ async def test_the_whole_life_through_the_api(wired, monkeypatch, tmp_path) -> N
 
         # 测试
         c.cookies.set(ADMIN_SID, "testing")
+        assert (
+            await c.post(f"{base}/test", json=START, headers=ADMIN)
+        ).status_code == 404
+        assert not runtime.started
+        await authorize_test(svc, made)
+        await claim(c, "tests")
         early = await c.post(f"{base}/test", json=START, headers=ADMIN)
         assert early.status_code == 409 and early.json()["code"] == "rules_not_reviewed"
         c.cookies.set(ADMIN_SID, "delivery")
+        await claim(c, "delivery", "rules")
         assert (await c.post(f"{base}/rules-review", headers=ADMIN)).status_code == 204
         c.cookies.set(ADMIN_SID, "testing")
         [to_start] = (await c.get("/api/admin/v1/knowbot-board/tests")).json()["items"]
@@ -233,6 +274,7 @@ async def test_the_whole_life_through_the_api(wired, monkeypatch, tmp_path) -> N
 
         # 交付：交回 → 用户同意 → 运营审核 → 交 knowmart
         c.cookies.set(ADMIN_SID, "delivery")
+        await claim(c, "delivery", "return")
         [expert] = (await c.get("/api/admin/v1/knowbot-board/delivery")).json()["items"]
         assert (expert["category"], expert["version"], expert["test_number"]) == (
             "to_return",
@@ -247,6 +289,16 @@ async def test_the_whole_life_through_the_api(wired, monkeypatch, tmp_path) -> N
             DeliverySubmitIn(listing="self", authorize_reviewer=True),
             user_token,
         )
+        assert not (await c.get(QUEUE, params={"view": "available"})).json()["items"]
+        [delivery_id] = repo.deliveries
+        assign_case(
+            monkeypatch,
+            tmp_path,
+            "review_delivery",
+            "delivery-reviewer",
+            delivery_id=str(delivery_id),
+        )
+        await claim(c, "delivery", "review")
         [item] = (await c.get("/api/admin/v1/knowbot-board/delivery")).json()["items"]
         assert item["category"] == "to_review"
         [open_one] = item["deliveries"]
@@ -256,13 +308,6 @@ async def test_the_whole_life_through_the_api(wired, monkeypatch, tmp_path) -> N
         assert (await c.get("/api/admin/v1/knowbot-categories")).json()["categories"][
             0
         ] == "finance.securities_advisory"
-        assign_case(
-            monkeypatch,
-            tmp_path,
-            "review_delivery",
-            "delivery-reviewer",
-            delivery_id=open_one["delivery_id"],
-        )
         reviewed = await c.post(
             f"/api/admin/v1/knowbot-deliveries/{open_one['delivery_id']}/review",
             json={"approved": True},
@@ -307,6 +352,7 @@ async def test_admin_sees_how_far_a_running_test_got_and_users_do_not(wired) -> 
     await svc.refresh(str(test.id))
     async with client() as c:
         c.cookies.set(ADMIN_SID, "testing")
+        await claim(c, "tests")
         [shown] = (await c.get("/api/admin/v1/knowbot-board/tests")).json()["items"]
         assert shown["category"] == "running"
         assert shown["test"]["progress"] == progress | {"queued_behind": None}
@@ -316,9 +362,10 @@ async def test_admin_sees_how_far_a_running_test_got_and_users_do_not(wired) -> 
         assert "progress" not in str(mine)
         runtime.results[test.run_id] = result(test.run_id, "passed")
         await svc.refresh(str(test.id))
-        [done] = (await c.get("/api/admin/v1/knowbot-board/tests")).json()["items"]
-        assert done["category"] == "finished"
-        assert done["test"]["progress"] is None and done["test"]["run_status"] is None
+        assert (await c.get("/api/admin/v1/knowbot-board/tests")).json()["items"] == []
+        assert (
+            await c.get(f"/api/admin/v1/knowbot-tests/{test.id}/outputs")
+        ).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -333,6 +380,7 @@ async def test_admin_sees_a_test_that_was_accepted_but_has_not_started(wired) ->
     await svc.refresh(str(test.id))
     async with client() as c:
         c.cookies.set(ADMIN_SID, "testing")
+        await claim(c, "tests")
         [shown] = (await c.get("/api/admin/v1/knowbot-board/tests")).json()["items"]
         assert shown["category"] == "queued"
         assert shown["test"]["run_status"] == "accepted"
@@ -394,6 +442,7 @@ async def test_the_old_data_routes_are_gone(wired) -> None:
             )
         ).id
         c.cookies.set(ADMIN_SID, "incubation")
+        await claim(c, "acceptance")
         detail = (await c.get(f"/api/admin/v1/knowbot-requests/{request_id}")).json()
         assert "datasets" not in detail and detail["answered"] == []
 
@@ -406,7 +455,18 @@ async def test_questions_through_the_api(wired) -> None:
     await svc.refresh(str(test.id))
     async with client() as c:
         c.cookies.set(ADMIN_SID, "incubation")
-        listed = (await c.get("/api/admin/v1/knowbot-questions")).json()["questions"]
+        assert (await c.get("/api/admin/v1/knowbot-questions")).status_code == 403
+        c.cookies.set(ADMIN_SID, "testing")
+        await claim(c, "tests")
+        wrong = await c.get(
+            "/api/admin/v1/knowbot-questions", params={"target": str(uuid4())}
+        )
+        assert wrong.json()["questions"] == []
+        listed = (
+            await c.get(
+                "/api/admin/v1/knowbot-questions", params={"target": str(test.id)}
+            )
+        ).json()["questions"]
         ids = {q["kind"]: q["question_id"] for q in listed}
         assert set(ids) == {"tool_approval", "ask_before", "question"}
         # 审批归我们；判断与开步前的提问建出来就归用户（审读第 2 条）
@@ -439,7 +499,7 @@ async def test_questions_through_the_api(wired) -> None:
 
 @pytest.mark.asyncio
 async def test_outputs_through_the_api(wired) -> None:
-    """SDD 0037：web 只看自己那次测试的产出；管理端看全部（验证这一稿）。"""
+    """测试岗仅在本次代测经办期间可查该次产出，结束后作者保留记录。"""
     svc, repo, runtime, _ = wired
     request, draft, test = await _testing(svc)
     runtime.case_outputs[(test.run_id, "c1")] = CaseOutputsV1.model_validate(
@@ -450,14 +510,23 @@ async def test_outputs_through_the_api(wired) -> None:
             "deliverable": {"path": "底稿/成稿.md", "text": "# 成稿"},
         }
     )
-    runtime.results[test.run_id] = result(test.run_id, "passed")
-    await svc.refresh(str(test.id))
     async with client() as c:
         c.cookies.set(WEB_SID, "member")
         c.cookies.set(ADMIN_SID, "testing")
-        admin = await c.get(f"/api/admin/v1/knowbot-tests/{test.id}/outputs")
-        assert admin.json()["cases"][0]["case_id"] == "c1"
+        path = f"/api/admin/v1/knowbot-tests/{test.id}/outputs"
+        assert (await c.get(path)).status_code == 404
+        await claim(c, "tests")
+        shown = await c.get(path)
+        assert shown.status_code == 200 and shown.json()["cases"] == []
+        runtime.results[test.run_id] = result(test.run_id, "passed")
+        await svc.refresh(str(test.id))
+        [kept] = await svc.test_outputs(await repo.get_test(test.id), request)
+        assert kept.case_id == "c1" and kept.outputs["deliverable"]["text"] == "# 成稿"
+        admin = await c.get(path)
+        assert admin.status_code == 404  # 本轮已结束，不能从旧测试取原件
+        assert (await c.get("/api/admin/v1/knowbot-board/tests")).json()["items"] == []
         c.cookies.set(ADMIN_SID, "incubation")
+        await claim(c, "incubation")
         doc = await c.get(f"/api/admin/v1/knowbot-drafts/{draft.id}/manifest")
         assert doc.json()["manifest"] == manifest()
 
@@ -498,6 +567,7 @@ async def test_operators_see_only_the_platform_steps(wired) -> None:
     approval = next(q for q in repo.questions.values() if q.kind == "tool_approval")
     async with client() as c:
         c.cookies.set(ADMIN_SID, "incubation")
+        await claim(c, "incubation")
         detail = (await c.get(f"/api/admin/v1/knowbot-requests/{request.id}")).json()
         assert [d["draft_id"] for d in detail["drafts"]] == [str(ours.id)]
         assert detail["tests"] == [] and detail["answered"] == []
@@ -510,6 +580,7 @@ async def test_operators_see_only_the_platform_steps(wired) -> None:
                 "items"
             ]
             assert str(mine.id) not in str(items) and str(test.id) not in str(items)
+        c.cookies.set(ADMIN_SID, "testing")
         assert (await c.get("/api/admin/v1/knowbot-questions")).json()[
             "questions"
         ] == []
@@ -527,7 +598,7 @@ async def test_operators_see_only_the_platform_steps(wired) -> None:
             ("POST", f"{questions}/{approval.id}/to-user", None),
         ):
             job = "incubation"
-            if path.startswith(tests) or path.endswith("/test"):
+            if path.startswith((tests, questions)) or path.endswith("/test"):
                 job = "testing"
             if path.endswith("/rules-review"):
                 job = "delivery"
@@ -535,4 +606,5 @@ async def test_operators_see_only_the_platform_steps(wired) -> None:
             got = await c.request(method, path, json=body, headers=ADMIN)
             assert got.status_code == 404, (path, got.text)
         # 平台孵化的那一稿照常看得到
+        c.cookies.set(ADMIN_SID, "incubation")
         assert (await c.get(f"{drafts}/{ours.id}/manifest")).status_code == 200

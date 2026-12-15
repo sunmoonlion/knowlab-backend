@@ -592,11 +592,6 @@ class KnowbotCreationService:
         now = self.now()
         if draft.mode == "platform" and live_incubation(grants, now):
             return True
-        tests = await self.repo.list_tests(request_ids=[draft.request_id])
-        if any(
-            t.draft_id == draft.id and t.mode in ("platform", "rerun") for t in tests
-        ):
-            return True
         if any(
             g.kind == "test"
             and g.draft_id == draft.id
@@ -617,30 +612,30 @@ class KnowbotCreationService:
             for d in await self.repo.list_deliveries([draft.request_id])
         )
 
-    async def platform_budget(self, draft: DraftRecord) -> str:
-        """平台测试的费用上限：作者在授权里设的（decisions ⑯）。平台孵化的准专家用孵化
-        授权的，自助孵化的用这一次测试授权的；授权不在（没生效、撤了、到期）不能发起。"""
+    async def _test_grant(self, draft: DraftRecord) -> GrantRecord:
+        """Only an active grant for this exact draft can fund a platform test."""
+        request = await self.repo.get_request(draft.request_id)
         grants = await self.repo.list_grants([draft.request_id])
         now = self.now()
-        if draft.mode == "platform":
-            found = live_incubation(grants, now)
-            if found is not None and found.status == "active":
-                return f"{found.budget_limit:.2f}"
-        else:
-            found = next(
-                (
-                    g
-                    for g in grants
-                    if g.kind == "test"
-                    and g.draft_id == draft.id
-                    and g.status == "active"
-                    and (g.expires_at is None or g.expires_at > now)
-                ),
-                None,
-            )
-            if found is not None:
-                return f"{found.budget_limit:.2f}"
-        raise _conflict("The author has not authorised this test", "not_authorised")
+        matches = [
+            g
+            for g in grants
+            if request
+            and g.granted_by == request.owner_subject
+            and g.kind == "test"
+            and g.draft_id == draft.id
+            and g.status == "active"
+            and g.ended_at is None
+            and g.expires_at is not None
+            and g.expires_at > now
+        ]
+        if len(matches) != 1:
+            raise _conflict("Test authorization required", "not_authorised")
+        return matches[0]
+
+    async def platform_budget(self, draft: DraftRecord) -> str:
+        grant = await self._test_grant(draft)
+        return f"{grant.budget_limit:.2f}"
 
     # ---------- 管理端：受理 ----------
     async def accept(
@@ -778,6 +773,7 @@ class KnowbotCreationService:
         budget_limit: str | None = None,
         starter: str | None = None,
         runner: dict[str, str] | None = None,
+        recheck_assignment: Callable[[], Awaitable[None]] | None = None,
     ) -> TestRecord:
         """拿一位准专家按用例跑一次：新编号。都在作者的账号下跑（decisions ⑯）：runner
         给了就是作者自助，在他选的电脑上（{environment_id, workspace_root}，SDD 0046
@@ -786,10 +782,12 @@ class KnowbotCreationService:
 
         费用上限：自助的是作者这次填的；平台的是作者在授权里设的（`platform_budget`）。"""
         mode = "self" if runner else "platform"
+        grant = None
         if runner is None:
             op_draft = await self.operator_draft(draft_id)
+            grant = await self._test_grant(op_draft)
+            budget_limit = f"{grant.budget_limit:.2f}"
             await self._key_ready(draft_id)
-            budget_limit = await self.platform_budget(op_draft)
             runner = await self._authors_computer(draft_id)
         else:
             await self._key_ready(draft_id)
@@ -800,6 +798,12 @@ class KnowbotCreationService:
                 raise NotFoundError("No such draft", code="draft_not_found")
             await self.repo.lock_request(found.request_id)
             draft = await self._locked(found.id)
+            if grant is not None:
+                if recheck_assignment:
+                    await recheck_assignment()
+                current = await self.repo.get_grant(grant.id, for_update=True)
+                if current != grant or await self._test_grant(draft) != grant:
+                    raise _conflict("Test authorization changed", "not_authorised")
             if draft.status != "pending_test":
                 raise _conflict("Only a pending draft is tested", "draft_state")
             if any(

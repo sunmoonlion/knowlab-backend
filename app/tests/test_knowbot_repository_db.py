@@ -40,6 +40,7 @@ from tests.knowbot_fakes import (
     FakeRuntime,
     accepted_request,
     all_clear,
+    entrusted_draft,
     list_expert,
     manifest,
     platform_draft,
@@ -161,7 +162,7 @@ async def _reviewed(db, owner: str = OWNER):
     async with db() as session:
         request = await accepted_request(service(session), owner)
     async with db() as session:
-        draft = await platform_draft(service(session), str(request.id), manifest())
+        draft = await entrusted_draft(service(session), str(request.id), manifest())
     async with db() as session:
         await service(session).review_rules(str(draft.id), "admin-1")
     return request, draft
@@ -341,7 +342,7 @@ async def test_concurrent_starts_leave_one_test_running(db) -> None:
     for _ in range(2):
         async with db() as session:
             drafts.append(
-                await platform_draft(service(session), str(request.id), manifest())
+                await entrusted_draft(service(session), str(request.id), manifest())
             )
     assert sorted(d.revision for d in drafts) == [1, 2]
     for draft in drafts:
@@ -976,7 +977,7 @@ async def test_poll_window_reaches_other_active_trials_after_worker_restart(db):
         for owner in ("poll-a", "poll-b", "poll-c"):
             await _own_computer(db, owner)
             req = await accepted_request(svc, owner)
-            draft = await platform_draft(svc, str(req.id), manifest())
+            draft = await entrusted_draft(svc, str(req.id), manifest())
             await svc.review_rules(str(draft.id), "admin-1")
             await svc.start_test(str(draft.id), budget_limit="20", timeout_seconds=600)
 

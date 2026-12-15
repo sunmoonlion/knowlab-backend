@@ -174,6 +174,8 @@ async def test_no_model_key_stops_self_and_platform_tests(w: Wired) -> None:
         version="1",
         manifest=manifest(),
     )
+    from tests.knowbot_fakes import authorize_test
+    await authorize_test(w.svc, plat)
     await w.repo.update_draft(plat.id, rules_reviewed_by="admin-1")
     with pytest.raises(ConcurrencyConflictError) as again:
         await w.svc.start_test(str(plat.id), timeout_seconds=600, starter="admin-1")

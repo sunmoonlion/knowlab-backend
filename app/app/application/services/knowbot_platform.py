@@ -5,7 +5,7 @@
 - 「我自己来」：孵化授权立即撤销，名称转自助，运营立即看不到；最新一版没有受理单的补记
   「自助（不受理）」。
 - 续期：生效了的孵化授权最长 30 天，到期（或快到期）作者一键续到 30 天后。
-- 「交平台测」：自助孵化的准专家交平台测这一次（轻受理），费用上限作者设。
+- 「交平台测」：作者明确委托这一稿的本次测试（轻受理），费用上限作者设。
 
 平台一侧（管理端）：
 - 正式受理写在 KnowbotCreationService.accept：受理了让 pending 的孵化授权生效，不受理
@@ -170,21 +170,20 @@ class KnowbotPlatformService:
     async def ask_platform_test(
         self, owner_subject: str, draft_id: str, body: PlatformTestIn
     ) -> GrantRecord:
-        """「交平台测」：自助孵化的准专家交平台测这一次，等轻受理。"""
+        """「交平台测」：作者明确委托这一稿的本次测试，等轻受理。"""
         draft = await self.repo.get_draft(parse_id(draft_id))
         request = (
             None if draft is None else await self.repo.get_request(draft.request_id)
         )
         if draft is None or request is None or request.owner_subject != owner_subject:
             raise NotFoundError("No such draft", code="draft_not_found")
-        if draft.mode != "self":
-            raise _conflict(
-                "Platform drafts are tested by the platform already", "draft_not_self"
-            )
         if draft.status != "pending_test":
             raise _conflict("This draft cannot be tested now", "draft_not_testable")
         async with self.repo.transaction():
             await self.repo.lock_request(request.id)
+            current = await self.repo.get_draft(draft.id, for_update=True)
+            if not current or current.status != "pending_test":
+                raise _conflict("Draft changed", "draft_not_testable")
             now = self.now()
             for previous in await self.repo.list_grants([request.id]):
                 if (
@@ -262,7 +261,11 @@ class KnowbotPlatformService:
             grant = await self.repo.get_grant(gid, for_update=True)
             if grant is None or grant.kind != "test":
                 raise NotFoundError("No such grant", code="grant_not_found")
-            if grant.status != "pending":
+            if (
+                grant.status != "pending"
+                or grant.ended_at is not None
+                or (grant.expires_at is not None and grant.expires_at <= self.now())
+            ):
                 raise _conflict("Already decided", "already_decided")
             if not body.accepted and not body.reason.strip():
                 raise _conflict("Say why it is declined", "reason_required")

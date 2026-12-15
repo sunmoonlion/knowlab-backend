@@ -4,7 +4,7 @@
 - 孵化（incubate）：作者点「请平台孵化」记一张（pending），这一版创意正式受理后生效
   （active）；作者点「我自己来」撤销（revoked），平台把草稿交还结束（ended），不受理
   （declined）。生效后最长 30 天，到期（expired）作者一键续。
-- 测试（test）：自助孵化的准专家交平台测这一次，轻受理后生效，测完结束。
+- 测试（test）：作者明确委托一稿的一次测试，轻受理后生效，测完结束。
 
 运营看得到什么一律按还有效的授权算：pending 的让运营能受理，active 的让运营干活。
 依据写成 `platform:knowlab:<种类>:<编号>`（「待你决定」第 4 条的写法）。
@@ -38,7 +38,7 @@ def expiry(now: datetime) -> datetime:
 
 def state(status: str, expires_at: datetime | None, now: datetime) -> str:
     """授权现在的状态：生效了但过了期的算到期。"""
-    if status == "active" and expires_at is not None and expires_at <= now:
+    if status in LIVE and expires_at is not None and expires_at <= now:
         return "expired"
     return status
 

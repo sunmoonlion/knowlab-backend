@@ -416,7 +416,40 @@ class QuestionRecord:
     proposal: str | None = None
 
 
+@dataclass(frozen=True)
+class AssignmentEvent:
+    operation_id: uuid.UUID
+    request_id: uuid.UUID
+    item_id: uuid.UUID
+    stage: str
+    basis_id: uuid.UUID
+    source_revision: int
+    revision: int
+    action: str
+    actor_id: uuid.UUID
+    actor_epoch: int | None
+    job: str
+    policy_version: str
+    reason: str
+    occurred_at: datetime
+    expires_at: datetime
+
+
 class KnowlabRepository(Protocol):
+    async def staff_requests(
+        self, now: datetime, job: str, actor_id: uuid.UUID | None
+    ) -> Sequence[RequestRecord]: ...
+
+    async def latest_assignments(
+        self, request_ids: Collection[uuid.UUID]
+    ) -> Sequence[AssignmentEvent]: ...
+
+    async def assignment_receipt(
+        self, operation_id: uuid.UUID
+    ) -> AssignmentEvent | None: ...
+
+    async def record_assignment(self, event: AssignmentEvent) -> None: ...
+
     def transaction(self) -> AbstractAsyncContextManager[None]: ...
 
     async def create_request(

@@ -27,14 +27,24 @@ ACTIONS = {
         "knowlab.testing",
         "knowlab.delivery"
     ],
-    "request_detail": [
+    "lab_queue": [
         "knowlab.manager",
         "knowlab.incubation",
         "knowlab.testing",
         "knowlab.delivery"
     ],
-    "categories": [
+    "change_assignment": [
         "knowlab.manager",
+        "knowlab.incubation",
+        "knowlab.testing",
+        "knowlab.delivery"
+    ],
+    "request_detail": [
+        "knowlab.incubation",
+        "knowlab.testing",
+        "knowlab.delivery"
+    ],
+    "categories": [
         "knowlab.incubation",
         "knowlab.testing",
         "knowlab.delivery"
@@ -75,18 +85,6 @@ ACTIONS = {
     "draft_manifest": [
         "knowlab.incubation"
     ],
-    "open_questions": [
-        "knowlab.incubation"
-    ],
-    "answer_question": [
-        "knowlab.incubation"
-    ],
-    "question_take": [
-        "knowlab.incubation"
-    ],
-    "question_to_user": [
-        "knowlab.incubation"
-    ],
     "start_test": [
         "knowlab.testing"
     ],
@@ -96,9 +94,20 @@ ACTIONS = {
     "reset": [
         "knowlab.testing"
     ],
+    "open_questions": [
+        "knowlab.testing"
+    ],
+    "answer_question": [
+        "knowlab.testing"
+    ],
+    "question_take": [
+        "knowlab.testing"
+    ],
+    "question_to_user": [
+        "knowlab.testing"
+    ],
     "test_outputs": [
-        "knowlab.testing",
-        "knowlab.delivery"
+        "knowlab.testing"
     ],
     "start_rerun": [
         "knowlab.delivery"
@@ -193,4 +202,4 @@ PAGES = {
         "knowlab.delivery"
     ]
 }
-VERSION = "89c4e027a085d274c00e72c5e7bfcb2ab56278d8ac7c9f4a60f3ec6a5358ebd6"
+VERSION = "8facb50891347635b88178f51cbecd007d409d6f3cc266798fe64398fb79ec8e"
