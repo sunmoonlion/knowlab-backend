@@ -14,6 +14,7 @@ from app.interfaces.http.internal.supply_status import router as supply_status_r
 from app.interfaces.http.web.auth import router as web_auth_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
 from app.interfaces.http.web.interactions import router as web_interactions_router
+from app.interfaces.http.web.platform_preferences import router as preferences_router
 
 router = APIRouter()
 router.include_router(admin_auth_router)
@@ -26,3 +27,4 @@ router.include_router(web_interactions_router)
 router.include_router(web_cross_app_router)
 router.include_router(knowbot_web_router)
 router.include_router(knowbot_admin_router)
+router.include_router(preferences_router)
