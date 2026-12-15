@@ -2,7 +2,7 @@
 
 用户可在工坊孵化方法，并查看本人展示给 KnowLab 的知识库资料。
 
-管理端（管理员会话，我们的运营；admin、operator 现在能做的一样），左边栏
+管理端按当前经办岗位核验，左边栏
 「受理 · 孵化 · 测试 · 交付」：每栏的大类列表与「等我们」的数；受理（写受理单）、孵化
 （选受理了的版本贴清单、请用户审核、核出处）、测试（发起 = 新编号、刷新、判定卡住 = 平台
 出错）、交付（交回、运营审核、交 knowmart 与重试、全部专家、停用）。补充方法只读。
@@ -117,6 +117,7 @@ from app.domain.knowbots.platform_grants import (
 from app.domain.knowbots.selection import NodeEdit
 from app.domain.knowbots.workdraft import STEP_ID, MethodTemplate
 from app.domain.security import Principal
+from app.domain.security.staff_policy import PAGES
 from app.infrastructure.repositories.knowbots import SqlKnowlabRepository
 from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints.knowbot_views import (
@@ -138,7 +139,6 @@ from app.interfaces.http.middleware.auth import (
     get_web_current_user,
     get_web_knowbase_token_provider,
     require_knowlab_admin,
-    require_knowlab_release,
 )
 
 CONTRACT_VERSION = 1
@@ -246,8 +246,6 @@ KnowbaseToken = Annotated[
 ]
 User = Annotated[Principal, Depends(get_web_current_user)]
 Admin = Annotated[Principal, Depends(require_knowlab_admin)]
-# 受理、孵化、交付、判定卡住这几步多要一项 knowlab:release（现在 operator 也有）
-Releaser = Annotated[Principal, Depends(require_knowlab_release)]
 ItemId = Annotated[str, Path(max_length=64)]
 VersionNo = Annotated[int, Path(ge=1, le=100000)]
 
@@ -487,9 +485,15 @@ Column = Literal["acceptance", "incubation", "tests", "delivery"]
 
 
 @admin_router.get("/knowbot-counts")
-async def counts(_: Admin, board: Board) -> JSONResponse:
+async def counts(admin: Admin, board: Board) -> JSONResponse:
     """左边栏旁的数：每栏「等我们」的条数。"""
-    return _ok({"counts": admin_counts(await board.lives(operator=True))})
+    totals = admin_counts(await board.lives(operator=True))
+    visible = {
+        column: total
+        for column, total in totals.items()
+        if admin.roles[0] in PAGES.get(column, ())
+    }
+    return _ok({"counts": visible})
 
 
 @admin_router.get("/knowbot-board/{column}")
@@ -575,7 +579,7 @@ async def request_detail(
 
 @admin_router.post("/knowbot-requests/{request_id}/versions/{version}/acceptance")
 async def accept(
-    admin: Releaser,
+    admin: Admin,
     body: AcceptanceIn,
     svc: Service,
     request_id: ItemId,
@@ -631,7 +635,7 @@ async def operator_workdraft(
 
 @admin_router.post("/knowbot-requests/{request_id}/workdraft/proposals")
 async def propose(
-    admin: Releaser,
+    admin: Admin,
     body: ProposalsIn,
     workdrafts: Workdrafts,
     props: Proposals,
@@ -648,7 +652,7 @@ async def propose(
     "/knowbot-requests/{request_id}/workdraft/proposals/{proposal_id}/withdraw"
 )
 async def withdraw_proposal(
-    _: Releaser,
+    _: Admin,
     workdrafts: Workdrafts,
     props: Proposals,
     request_id: ItemId,
@@ -681,7 +685,7 @@ class OperatorPublishIn(BaseModel):
 
 @admin_router.post("/knowbot-requests/{request_id}/workdraft/publish")
 async def operator_publish(
-    _: Releaser, workdrafts: Workdrafts, request_id: ItemId, body: OperatorPublishIn
+    _: Admin, workdrafts: Workdrafts, request_id: ItemId, body: OperatorPublishIn
 ) -> JSONResponse:
     """平台模式出一版（decisions 10-29）：准专家记平台；最新一版创意要正式受理过，
     出处照样只认作者原话与作者接受的。"""
@@ -722,7 +726,7 @@ async def operator_rounds(
 
 @admin_router.post("/knowbot-requests/{request_id}/workdraft/incubations")
 async def operator_round(
-    _: Releaser, body: OperatorRoundIn, incubations: Incubations, request_id: ItemId
+    _: Admin, body: OperatorRoundIn, incubations: Incubations, request_id: ItemId
 ) -> JSONResponse:
     """运营发起一轮 AI：在作者的账号、作者上次用的电脑上、用作者的 key 跑，上限是作者
     请平台孵化时设的（decisions ⑯）；建议直接给作者处理。"""
@@ -740,7 +744,7 @@ async def operator_round(
 
 @admin_router.post("/knowbot-grants/{grant_id}/decision")
 async def decide_platform_test(
-    admin: Releaser, body: LightAcceptanceIn, platform: Platform, grant_id: ItemId
+    admin: Admin, body: LightAcceptanceIn, platform: Platform, grant_id: ItemId
 ) -> JSONResponse:
     """轻受理：接这一次平台测试（进测试栏待发起）或不接（写理由）。"""
     grant = await platform.decide_test(grant_id, body, admin.subject)
@@ -749,7 +753,7 @@ async def decide_platform_test(
 
 @admin_router.post("/knowbot-requests/{request_id}/hand-back", status_code=204)
 async def hand_back(
-    admin: Releaser, platform: Platform, request_id: ItemId
+    admin: Admin, platform: Platform, request_id: ItemId
 ) -> Response:
     """平台孵化做完，把草稿交还作者：孵化授权结束，名称转自助。"""
     await platform.hand_back(request_id, admin.subject)
@@ -757,7 +761,7 @@ async def hand_back(
 
 
 @admin_router.post("/knowbot-drafts/{draft_id}/review-request", status_code=204)
-async def request_review(admin: Releaser, svc: Service, draft_id: ItemId) -> Response:
+async def request_review(admin: Admin, svc: Service, draft_id: ItemId) -> Response:
     """请用户审核这位准专家（web端「审核」里一条待办）。"""
     await svc.operator_draft(draft_id)
     await svc.request_user_review(draft_id, admin.subject)
@@ -773,7 +777,7 @@ async def draft_manifest(admin: Admin, svc: Service, draft_id: ItemId) -> JSONRe
 
 
 @admin_router.post("/knowbot-drafts/{draft_id}/rules-review", status_code=204)
-async def review_rules(admin: Releaser, svc: Service, draft_id: ItemId) -> Response:
+async def review_rules(admin: Admin, svc: Service, draft_id: ItemId) -> Response:
     """逐条核过规则出处（C-L1）；记下是谁核的。"""
     await svc.operator_draft(draft_id)
     await svc.review_rules(draft_id, admin.subject)
@@ -807,7 +811,7 @@ async def refresh(
 
 
 @admin_router.post("/knowbot-tests/{test_id}/reset", status_code=204)
-async def reset(_: Releaser, svc: Service, test_id: ItemId) -> Response:
+async def reset(_: Admin, svc: Service, test_id: ItemId) -> Response:
     """超时还没结论：记平台出错（超时）结束这一次，准专家回到待测。"""
     await svc.operator_test(test_id)
     await svc.reset_stuck(test_id)
@@ -848,7 +852,7 @@ async def _verify_operator_delivery(board: KnowbotBoard, delivery_id: str) -> No
 
 @admin_router.post("/knowbot-experts/{expert_id}/return")
 async def return_expert(
-    admin: Releaser, experts: Experts, board: Board, expert_id: ItemId
+    admin: Admin, experts: Experts, board: Board, expert_id: ItemId
 ) -> JSONResponse:
     """交回：把这一版通知用户（用户同意门开始）。"""
     await _verify_operator_expert(board, expert_id)
@@ -880,7 +884,7 @@ async def categories(_: Admin) -> JSONResponse:
 
 @admin_router.post("/knowbot-deliveries/{delivery_id}/rerun")
 async def start_rerun(
-    admin: Releaser, deliveries: Deliveries, board: Board, delivery_id: ItemId
+    admin: Admin, deliveries: Deliveries, board: Board, delivery_id: ItemId
 ) -> JSONResponse:
     """平台发起重跑（公开、自助测的）：在作者的账号下、作者的电脑上、用作者的 key 跑
     （decisions ⑯）。"""
@@ -891,7 +895,7 @@ async def start_rerun(
 
 @admin_router.post("/knowbot-deliveries/{delivery_id}/review")
 async def review_delivery(
-    admin: Releaser,
+    admin: Admin,
     body: DeliveryReviewIn,
     deliveries: Deliveries,
     board: Board,
@@ -910,7 +914,7 @@ class VoidBody(BaseModel):
 
 @admin_router.post("/knowbot-deliveries/{delivery_id}/void")
 async def void_delivery(
-    admin: Releaser,
+    admin: Admin,
     body: VoidBody,
     deliveries: Deliveries,
     board: Board,
@@ -924,7 +928,7 @@ async def void_delivery(
 
 @admin_router.post("/knowbot-deliveries/{delivery_id}/deliver")
 async def retry_delivery(
-    _: Releaser, deliveries: Deliveries, board: Board, delivery_id: ItemId
+    _: Admin, deliveries: Deliveries, board: Board, delivery_id: ItemId
 ) -> JSONResponse:
     """重试交付：审过了、上次交 knowmart 没成功的。"""
     await _verify_operator_delivery(board, delivery_id)
@@ -934,7 +938,7 @@ async def retry_delivery(
 
 @admin_router.post("/knowbot-experts/{expert_id}/stop")
 async def stop_expert(
-    admin: Releaser, body: StopIn, experts: Experts, board: Board, expert_id: ItemId
+    admin: Admin, body: StopIn, experts: Experts, board: Board, expert_id: ItemId
 ) -> JSONResponse:
     """停用上架了的这一版（写理由）；knowmart 那一版跟着停。"""
     await _verify_operator_expert(board, expert_id)
@@ -1473,7 +1477,7 @@ async def my_methods(
 
 
 @admin_router.get("/knowbot-manual-releases")
-async def manual_release_queue(_: Releaser, service: ManualReleases) -> JSONResponse:
+async def manual_release_queue(_: Admin, service: ManualReleases) -> JSONResponse:
     # Only the author-opted-in package is exposed; no other private drafts/data.
     return _ok(
         {"items": [release_view(r) for r in await service.repo.list_manual_releases()]}
@@ -1482,7 +1486,7 @@ async def manual_release_queue(_: Releaser, service: ManualReleases) -> JSONResp
 
 @admin_router.get("/knowbot-manual-releases/{release_id}")
 async def manual_release_detail(
-    _: Releaser, service: ManualReleases, release_id: ItemId
+    _: Admin, service: ManualReleases, release_id: ItemId
 ) -> JSONResponse:
     found = await service.repo.get_manual_release(parse_id(release_id))
     if found is None:
@@ -1498,7 +1502,7 @@ async def manual_release_detail(
 
 @admin_router.post("/knowbot-manual-releases/{release_id}/decision")
 async def decide_manual_release(
-    admin: Releaser,
+    admin: Admin,
     service: ManualReleases,
     release_id: ItemId,
     body: ManualReleaseDecision,

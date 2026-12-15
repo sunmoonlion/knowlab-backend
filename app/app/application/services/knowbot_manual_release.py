@@ -106,7 +106,7 @@ class KnowbotManualReleaseService:
     async def decide(
         self, release_id: str, actor: str, body: ManualReleaseDecision
     ) -> ManualReleaseRecord:
-        # Authentication/knowlab:release is enforced by the admin API dependency.
+        # The admin dependency checks the current delivery job and case assignment.
         found = await self.repo.get_manual_release(uuid.UUID(release_id))
         if found is None:
             raise NotFoundError("No release request", code="manual_release_not_found")

@@ -5,6 +5,7 @@ import httpx
 import app.interfaces.http.middleware.auth as auth_middleware
 from app.interfaces.endpoints import knowbot_routes
 from app.main import app, settings
+from tests.staff_fixtures import assign_case, directory, staff_login
 from tests.test_auth_routes_security import FakeAuthService
 from tests.test_auth_routes_security import session as browser_session
 from tests.test_knowbot_repository_db import db as db
@@ -12,13 +13,10 @@ from tests.test_knowbot_workdraft_routes import ADMIN_SID, CSRF, WEB, WEB_SID
 from tests.test_manual_release_db import approve, candidate, manual
 
 
-def other_person(found):
-    """同一套权限、换一个账号（放行人不是申请的作者）。"""
-    principal = found.principal.model_copy(update={"subject": "release-person"})
-    return found.model_copy(update={"principal": principal})
-
-
-async def test_manual_release_roles_csrf_owner_and_exact_package(db, monkeypatch):
+async def test_manual_release_roles_csrf_owner_and_exact_package(
+    db, monkeypatch, tmp_path
+):
+    directory(monkeypatch, "delivery", "testing")
     _, _, _, draft, payload = await candidate(db)
     monkeypatch.setattr(
         auth_middleware,
@@ -34,13 +32,10 @@ async def test_manual_release_roles_csrf_owner_and_exact_package(db, monkeypatch
         "admin_auth_service",
         FakeAuthService(
             {
-                "admin": browser_session("admin", "knowlab:admin"),
-                # 作者本人有放行权限也不许批自己的（所有者 2026-11-08）
-                "author-releaser": browser_session(
-                    "admin", "knowlab:admin", "knowlab:release"
-                ),
-                "releaser": other_person(
-                    browser_session("admin", "knowlab:admin", "knowlab:release")
+                "admin": staff_login(browser_session("admin"), "testing"),
+                "author-releaser": staff_login(browser_session("admin"), "delivery"),
+                "releaser": staff_login(
+                    browser_session("admin"), "delivery", subject="release-person"
                 ),
             }
         ),
@@ -80,10 +75,24 @@ async def test_manual_release_roles_csrf_owner_and_exact_package(db, monkeypatch
                     "X-CSRF-Token": CSRF,
                 }
                 client.cookies.set(ADMIN_SID, "author-releaser")
+                assign_case(
+                    monkeypatch,
+                    tmp_path,
+                    "decide_manual_release",
+                    OWNER,
+                    release_id=identifier,
+                )
                 own = await client.post(decision, json=body, headers=headers)
                 assert own.status_code == 403, own.text
                 assert own.json()["code"] == "self_review_forbidden"
                 client.cookies.set(ADMIN_SID, "releaser")
+                assign_case(
+                    monkeypatch,
+                    tmp_path,
+                    "decide_manual_release",
+                    "release-person",
+                    release_id=identifier,
+                )
                 result = await client.post(decision, json=body, headers=headers)
                 assert result.status_code == 200, result.text
                 assert result.json()["status"] == "approved"

@@ -23,6 +23,7 @@ from app.application.services.web_interaction import (
     ReferenceWebInteractionAdapter,
 )
 from app.domain.security import Principal
+from app.domain.security.staff_policy import APP, VERSION
 from app.interfaces.http.web.interactions import stream_run as web_stream_run
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -44,12 +45,12 @@ def _error(status: int, code: str) -> JSONResponse:
     )
 
 
-def _principal(surface: str, *, operator: bool = False) -> Principal:
+def _principal(surface: str, *, unassigned: bool = False) -> Principal:
     now = datetime.now(UTC)
     roles = (
-        ("operator",)
-        if operator
-        else (("admin",) if surface == "admin" else ("member",))
+        ()
+        if unassigned
+        else ((f"{APP}.operations",) if surface == "admin" else ("member",))
     )
     return Principal(
         actor_type="user",
@@ -62,7 +63,7 @@ def _principal(surface: str, *, operator: bool = False) -> Principal:
         display_name="Paired E2E User",
         email=f"{surface}@example.test",
         roles=roles,
-        scopes=frozenset({"knowlab:admin"}) if surface == "admin" else frozenset(),
+        scopes=frozenset(),
         authenticated_at=now,
         expires_at=now + timedelta(hours=1),
         policy_version=f"knowlab-{surface}-v2",
@@ -106,11 +107,25 @@ async def health() -> dict[str, str]:
 async def admin_me(
     session_id: str | None = Cookie(default=None, alias="sunmoonai_knowlab_admin_sid"),
 ) -> Response | dict[str, object]:
-    if session_id not in {"e2e-session", "operator-session"}:
+    if session_id not in {"e2e-session", "no-job-session"}:
         return _error(401, "auth_required")
     return _session_payload(
-        _principal("admin", operator=session_id == "operator-session")
+        _principal("admin", unassigned=session_id == "no-job-session")
     )
+
+
+@app.get("/api/auth/admin/staff", response_model=None)
+async def admin_staff(request: Request):
+    sid = request.cookies.get(f"sunmoonai_{APP}_admin_sid")
+    if sid not in {"no-job-session", "e2e-session"}:
+        return _error(401, "auth_required")
+    job = f"{APP}.operations" if sid == "e2e-session" else None
+    return {
+        "assigned": [job] if job else [],
+        "current": job,
+        "version": VERSION,
+        "csrf_token": _csrf,
+    }
 
 
 @app.get("/api/auth/web/me", response_model=None)

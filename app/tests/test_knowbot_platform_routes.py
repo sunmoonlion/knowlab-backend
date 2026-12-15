@@ -30,7 +30,7 @@ async def test_switching_through_the_api(wired) -> None:  # noqa: F811
                 request_body(mode="self", budget_limit=None)
             ),
         )
-        c.cookies.set(ADMIN_SID, "admin")
+        c.cookies.set(ADMIN_SID, "incubation")
         # 交平台测：自助的准专家
         draft = await repo.create_draft(
             request_id=repo.requests[next(iter(repo.requests))].id,
@@ -61,17 +61,22 @@ async def test_switching_through_the_api(wired) -> None:  # noqa: F811
         )
 
         async def queues():
+            c.cookies.set(ADMIN_SID, "incubation")
             counts = (await c.get("/api/admin/v1/knowbot-counts")).json()["counts"]
+            assert "tests" not in counts
+            c.cookies.set(ADMIN_SID, "testing")
+            testing = (await c.get("/api/admin/v1/knowbot-counts")).json()["counts"]
+            assert "acceptance" not in testing
             rows = (await c.get("/api/admin/v1/knowbot-board/tests")).json()["items"]
-            return counts["acceptance"], counts["tests"], [r["category"] for r in rows]
+            return counts["acceptance"], testing["tests"], [r["category"] for r in rows]
 
         assert await queues() == (1, 0, [])
         decision = f"/api/admin/v1/knowbot-grants/{gid}/decision"
-        c.cookies.set(ADMIN_SID, "base")  # 轻受理要 knowlab:release
+        c.cookies.set(ADMIN_SID, "testing")
         assert (
             await c.post(decision, json={"accepted": True}, headers=ADMIN)
         ).status_code == 403
-        c.cookies.set(ADMIN_SID, "admin")
+        c.cookies.set(ADMIN_SID, "incubation")
         ok = await c.post(decision, json={"accepted": True}, headers=ADMIN)
         assert ok.json()["grant"]["state"] == "active"
         assert await queues() == (0, 1, ["to_start"])
@@ -90,7 +95,7 @@ async def test_hand_back_through_the_api(wired) -> None:  # noqa: F811
                 await svc.submit(OWNER, KnowbotRequestIn.model_validate(request_body()))
             ).id
         )
-        c.cookies.set(ADMIN_SID, "admin")
+        c.cookies.set(ADMIN_SID, "incubation")
         req = f"/api/admin/v1/knowbot-requests/{rid}"
         await c.post(f"{req}/versions/1/acceptance", json=ALL_CLEAR, headers=ADMIN)
         assert (await c.post(f"{req}/hand-back", headers=ADMIN)).status_code == 204
@@ -115,7 +120,7 @@ async def test_operators_propose_and_publish_through_the_api(wired) -> None:  # 
     svc, repo, *_ = wired
     async with client() as c:
         c.cookies.set(WEB_SID, "member")
-        c.cookies.set(ADMIN_SID, "admin")
+        c.cookies.set(ADMIN_SID, "incubation")
         from app.domain.knowbots.drafts import KnowbotRequestIn
 
         rid = str(
