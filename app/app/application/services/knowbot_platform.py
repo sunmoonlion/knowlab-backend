@@ -2,8 +2,8 @@
 
 作者一侧（web端）：
 - 「请平台孵化」：记一张孵化授权（pending），名称转平台；这一版创意正式受理后授权生效。
-- 「我自己来」：孵化授权立即撤销，名称转自助，运营立即看不到；最新一版没有受理单的补记
-  「自助（不受理）」。
+- 「我自己来」：立即撤销代孵，名称转自助，另签的代测保持原状。
+  最新一版没有受理单的补记「自助（不受理）」。
 - 续期：生效了的孵化授权最长 30 天，到期（或快到期）作者一键续到 30 天后。
 - 「交平台测」：作者明确委托这一稿的本次测试（轻受理），费用上限作者设。
 
@@ -105,7 +105,7 @@ class KnowbotPlatformService:
             return await self._grant(grant.id)
 
     async def take_back(self, owner_subject: str, request_id: str) -> None:
-        """「我自己来」：平台对这个名称的授权立即撤销，运营立即看不到。"""
+        """「我自己来」只收回代孵。代测和交付复跑各自按原委托核对结果。"""
         rid = await self._mine(owner_subject, request_id)
         now = self.now()
         async with self.repo.transaction():
@@ -124,18 +124,6 @@ class KnowbotPlatformService:
                     await self.repo.update_incubation(
                         inc.id,
                         status="cancelled",
-                        finished_at=now,
-                        error="The author took back the request",
-                    )
-            for t in await self.repo.list_tests(request_ids=[rid]):
-                if t.mode in ("platform", "rerun") and t.status in (
-                    "queued",
-                    "running",
-                    "waiting",
-                ):
-                    await self.repo.update_test(
-                        t.id,
-                        status="platform_error",
                         finished_at=now,
                         error="The author took back the request",
                     )

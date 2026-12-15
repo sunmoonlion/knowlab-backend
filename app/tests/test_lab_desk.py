@@ -173,6 +173,39 @@ async def test_expired_pending_and_receipt_failure(wired, monkeypatch):
         assert repo.grants[grant.id].status == "pending"
 
 
+@pytest.mark.parametrize("status", ["queued", "running", "waiting"])
+async def test_taking_back_incubation_keeps_independent_test(wired, status):
+    svc, repo, runtime, _ = wired
+    req = await accepted_request(svc, budget_limit="7")
+    draft = await platform_draft(svc, str(req.id), manifest())
+    await svc.review_rules(str(draft.id), "reviewer")
+    grant = await authorize_test(svc, draft, "8.50")
+    detail = f"/api/admin/v1/knowbot-requests/{req.id}"
+    async with client() as c:
+        c.cookies.set(ADMIN_SID, "incubation")
+        await claim(c, "incubation")
+        c.cookies.set(ADMIN_SID, "testing")
+        row, _ = await claim(c, "tests")
+        test = await svc.start_test(str(draft.id), timeout_seconds=600)
+        await repo.update_test(test.id, status=status)
+        before = await repo.get_test(test.id)
+        assert before and before.budget_limit == "8.50"
+
+        await KnowbotPlatformService(repo).take_back(OWNER, str(req.id))
+
+        assert await repo.get_test(test.id) == before
+        assert await repo.get_grant(grant.id) == grant
+        assert len(runtime.started) == 1 and not runtime.cancelled
+        counts = (await c.get("/api/admin/v1/knowbot-counts")).json()["counts"]
+        assert counts == {"tests": 1}
+        visible = (await c.get(detail, params={"item_id": row["item_id"]})).json()
+        assert not visible["versions"]
+        assert [t["test_id"] for t in visible["tests"]] == [str(test.id)]
+        c.cookies.set(ADMIN_SID, "incubation")
+        assert (await c.get(detail)).status_code == 404
+        assert not (await c.get(QUEUE)).json()["items"]
+
+
 async def test_reassignment_while_checking_computer_cannot_start_a_run(
     wired, monkeypatch
 ):
