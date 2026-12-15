@@ -105,6 +105,7 @@ class Settings(BaseSettings):
         f"/{locale}/{page}"
         for page in (
             "dashboard",
+            "resume",
             "login",
             "studio",
             "methods",

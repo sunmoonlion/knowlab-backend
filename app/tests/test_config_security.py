@@ -110,6 +110,7 @@ def test_web_return_to_allowlist_and_admin_root_policy_are_explicit() -> None:
     # 首页、登录页与 web端各栏、名称页（SDD 0046 第六节），两种语言
     pages = (
         "dashboard",
+        "resume",
         "login",
         "studio",
         "methods",

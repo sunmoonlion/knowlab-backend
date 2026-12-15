@@ -1,0 +1,42 @@
+"""Returning to a studio must not adopt a proposal, fork a draft or rerun a test."""
+
+from uuid import UUID
+
+from sqlalchemy import text
+
+from app.application.errors.exceptions import NotFoundError
+from app.domain.security import Principal
+from app.infrastructure.storage.postgres import get_postgres
+
+PAGES = r"(?:dashboard|knowledge|methods|studio(?:/[0-9a-fA-F-]{36})?)"
+SELECTORS = {
+    "method",
+    "method_id",
+    "version",
+    "revision",
+    "method_kind",
+    "execution",
+    "run",
+}
+
+
+async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
+    if not page.startswith("studio/"):
+        return "home"
+    try:
+        method = UUID(page.split("/")[1])
+    except ValueError:
+        raise NotFoundError() from None
+    async with get_postgres().session_factory() as db:
+        value = await db.scalar(
+            text("""
+          SELECT coalesce(w.revision,0)
+          FROM knowbot_method m LEFT JOIN knowbot_workdraft w
+            ON w.method_id=m.id AND w.owner_subject=m.owner_subject
+          WHERE m.id=:method AND m.owner_subject=:owner
+        """),
+            dict(method=method, owner=p.subject),
+        )
+        if value is None:
+            raise NotFoundError()
+        return str(value)
