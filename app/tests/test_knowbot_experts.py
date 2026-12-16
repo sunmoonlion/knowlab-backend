@@ -413,13 +413,18 @@ async def test_consents_left_open_are_closed_later(p):
     _, expert, _ = await p.self_expert()
     p.knowbase.bound = [dict(BOUND)]
     found = await p.deliveries.submit(OWNER, str(expert.id), PUBLIC, user_token)
-    # 不过；knowbase 那时连不上，撤销由后台补做
-    p.knowbase.fail = True
+    # 核权成功后回执丢失，撤销由后台补做。
+    original = p.knowbase.end_platform
+
+    async def down(**kwargs):
+        raise ServiceUnavailableError("down")
+
+    p.knowbase.end_platform = down
     rejected = await p.deliveries.review(
         str(found.id), DeliveryReviewIn(approved=False, reason="方法写得不清"), "ops-1"
     )
     assert rejected.consent_ended_at is None
-    p.knowbase.fail = False
+    p.knowbase.end_platform = original
     assert await p.deliveries.close_pending() == 1
     assert (await p.repo.get_delivery(found.id)).consent_ended_at == NOW
     assert await p.deliveries.close_pending() == 0
@@ -613,13 +618,20 @@ async def test_the_author_withdraws_and_the_running_rerun_stops(p):
     p.knowbase.bound = [dict(BOUND)]
     found = await p.deliveries.submit(OWNER, str(expert.id), PUBLIC, user_token)
     rerun = await p.deliveries.start_rerun(str(found.id), "ops-1")
-    p.runtime.can_cancel = False  # 运行方还没有停的接口：照样撤授权、记平台出错
+    p.runtime.can_cancel = False  # 无停止回执不假定已停，后续核原运行。
     with pytest.raises(NotFoundError):
         await p.deliveries.withdraw("someone-else", str(expert.id))
     done = await p.deliveries.withdraw(OWNER, str(expert.id))
     assert (done.status, done.withdrawn_by) == ("withdrawn", OWNER)
     assert p.runtime.cancelled == [rerun.run_id]
-    assert (await p.repo.get_test(rerun.id)).status == "platform_error"
+    pending = await p.repo.get_test(rerun.id)
+    assert pending.finished_at is None and pending.error == "rerun stop pending"
+    await p.creation.stop_rerun(rerun.id, "same")
+    await p.creation.refresh(str(rerun.id))
+    assert (await p.repo.get_test(rerun.id)).finished_at is None
+    p.runtime.results[rerun.run_id] = result(rerun.run_id, "cancelled")
+    assert (await p.creation.refresh(str(rerun.id))).report["status"] == "cancelled"
+    assert p.runtime.cancelled == [rerun.run_id]
     assert {(e["kind"], e["reason"]) for e in p.knowbase.ended} == {
         ("review", "cancelled"),
         ("rerun", "cancelled"),
@@ -710,7 +722,7 @@ async def test_operators_lose_the_manifest_and_tests_once_the_review_ends(p):
     _, expert, _ = await p.self_expert("建议买入")
     p.knowbase.bound = [dict(BOUND)]
     found = await p.deliveries.submit(OWNER, str(expert.id), SELF, user_token)
-    board = KnowbotBoard(p.repo, now=lambda: NOW)
+    board = KnowbotBoard(p.repo, now=lambda: NOW, knowbase=p.knowbase)
     [life] = await board.lives(operator=True)
     assert [d.id for d in life.drafts] == [expert.draft_id] and life.tests
     await p.deliveries.review(
@@ -819,7 +831,7 @@ async def test_a_review_consent_withdrawn_in_knowbase_counts_as_the_author_withd
     assert p.runtime.cancelled == [rerun.run_id]
     assert (await p.repo.get_test(rerun.id)).status == "platform_error"
     assert stage_of(await p.repo.get_expert(expert.id)) == "awaiting_user"
-    board = KnowbotBoard(p.repo, now=lambda: NOW)
+    board = KnowbotBoard(p.repo, now=lambda: NOW, knowbase=p.knowbase)
     [life] = await board.lives(operator=True)
     assert life.drafts == () and life.tests == ()
     assert await p.deliveries.check_consents() == 0  # 处理过的不再查
@@ -961,7 +973,7 @@ async def test_operators_do_not_see_a_self_service_authors_origin(p):
         DeliverySubmitIn(listing="self", authorize_reviewer=True),
         user_token,
     )
-    board = KnowbotBoard(p.repo, now=lambda: NOW)
+    board = KnowbotBoard(p.repo, now=lambda: NOW, knowbase=p.knowbase)
     [life] = await board.lives(operator=True)
     assert life.request.origin is None
 
@@ -1141,7 +1153,7 @@ async def test_counts_include_an_undelivered_conversion_and_replies_hide_binding
         "ops-1",
     )
     assert done.delivered_at is None
-    board = KnowbotBoard(p.repo, now=lambda: NOW)
+    board = KnowbotBoard(p.repo, now=lambda: NOW, knowbase=p.knowbase)
     assert admin_counts(await board.lives(operator=True))["delivery"] == 1
     reply = await _operator_delivery(board, done)
     assert reply["bindings"] == [] and reply["binding_check"] is None
@@ -1528,3 +1540,168 @@ async def test_rerun_budget_never_rounds_up():
     assigned = Decimal(parts.runtime.started[-1][1].budget.limit)
     assert assigned == Decimal("4.99")
     assert assigned + cost <= delivery.budget_limit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["review", "rerun"])
+async def test_no_rerun_before_sweep_even_without_materials(p, kind):
+    _, expert, _ = await p.self_expert()
+    found = await p.deliveries.submit(OWNER, str(expert.id), PUBLIC, user_token)
+    p.knowbase.live_scopes.pop((kind, str(found.id)))
+    started = len(p.runtime.started)
+    with pytest.raises(AppException):
+        await p.deliveries.start_rerun(str(found.id), "ops")
+    assert len(p.runtime.started) == started
+    assert (await p.repo.get_delivery(found.id)).rerun_attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_review_requires_live_scope_before_sweep(p):
+    _, expert, _ = await p.self_expert()
+    found = await p.deliveries.submit(OWNER, str(expert.id), PUBLIC, user_token)
+    p.knowbase.live_scopes.pop(("review", str(found.id)))
+    with pytest.raises(NotFoundError):
+        await p.creation.operator_draft(str(expert.draft_id))
+    with pytest.raises(AppException):
+        await p.deliveries.review(
+            str(found.id), DeliveryReviewIn(approved=False, reason="rejected"), "ops"
+        )
+    assert (await p.repo.get_delivery(found.id)).status == "reviewing"
+
+
+@pytest.mark.asyncio
+async def test_rerun_only_revoked_syncs_once_and_keeps_review(p):
+    _, expert, _ = await p.self_expert()
+    found = await p.deliveries.submit(OWNER, str(expert.id), PUBLIC, user_token)
+    rerun = await p.deliveries.start_rerun(str(found.id), "ops")
+    p.knowbase.live_scopes.pop(("rerun", str(found.id)))
+    assert await p.deliveries.check_consents() == 1
+    assert await p.deliveries.check_consents() == 0
+    assert p.runtime.cancelled == [rerun.run_id]
+    assert [e["kind"] for e in p.knowbase.ended] == ["rerun"]
+    assert (await p.repo.get_delivery(found.id)).status == "reviewing"
+    assert (await p.creation.operator_draft(str(expert.draft_id))).id == expert.draft_id
+    await p.deliveries.review(
+        str(found.id), DeliveryReviewIn(approved=False, reason="declined"), "ops"
+    )
+    assert [e["kind"] for e in p.knowbase.ended] == ["rerun", "review"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_rerun_is_checked_by_original_run(p):
+    _, expert, _ = await p.self_expert()
+    found = await p.deliveries.submit(OWNER, str(expert.id), PUBLIC, user_token)
+
+    async def lost():
+        raise ServiceUnavailableError("response lost")
+
+    p.runtime.on_start = lost
+    count = len(p.runtime.started)
+    pending = await p.deliveries.start_rerun(str(found.id), "ops")
+    assert pending.finished_at is None and pending.error == "rerun start pending"
+    with pytest.raises(ConcurrencyConflictError):
+        await p.deliveries.start_rerun(str(found.id), "ops")
+    p.runtime.results[pending.run_id] = result(pending.run_id, "passed")
+    assert (await p.creation.refresh(str(pending.id))).status == "passed"
+    assert len(p.runtime.started) == count + 1
+
+
+@pytest.mark.asyncio
+async def test_partial_scope_is_not_withdrawal_and_does_not_grant_access(p):
+    request, expert, _ = await p.self_expert()
+    p.knowbase.bound = [dict(BOUND), dict(BOUND, material_id="another")]
+    found = await p.deliveries.submit(OWNER, str(expert.id), PUBLIC, user_token)
+    p.knowbase.live_scopes[("review", str(found.id))].pop()
+    assert await p.deliveries.check_consents() == 0
+    board = KnowbotBoard(p.repo, knowbase=p.knowbase, now=lambda: NOW)
+    life = await board.life(str(request.id), operator=True)
+    assert not life.drafts and not life.deliveries
+    with pytest.raises(ServiceUnavailableError):
+        await p.deliveries.start_rerun(str(found.id), "ops")
+    assert (await p.repo.get_delivery(found.id)).status == "reviewing"
+    assert not p.knowbase.ended
+
+
+@pytest.mark.asyncio
+async def test_rerun_questions_do_not_inherit_other_access(p):
+    from app.application.services.knowbot_questions import KnowbotQuestionService
+    from tests.knowbot_fakes import waiting
+
+    request, expert, _ = await p.self_expert()
+    found = await p.deliveries.submit(OWNER, str(expert.id), PUBLIC, user_token)
+    started = await p.deliveries.start_rerun(str(found.id), "ops")
+    p.runtime.results[started.run_id] = waiting(started.run_id)
+    await p.creation.refresh(str(started.id))
+    service = KnowbotQuestionService(p.repo, p.runtime, knowbase=p.knowbase)
+    [item] = await service.trial_permissions(OWNER, str(request.id))
+    assert item["pending"] is True
+    p.knowbase.live_scopes.pop(("rerun", str(found.id)))
+    [lookup] = await service.trial_permissions(OWNER, str(request.id))
+    assert lookup == dict(item, pending=False)
+    assert await service.operator_queue() == []
+
+
+@pytest.mark.asyncio
+async def test_rerun_close_ack_retries_without_stopping_twice(p):
+    _, expert, _ = await p.self_expert()
+    found = await p.deliveries.submit(OWNER, str(expert.id), PUBLIC, user_token)
+    started = await p.deliveries.start_rerun(str(found.id), "ops")
+    p.knowbase.live_scopes.pop(("rerun", str(found.id)))
+    original = p.knowbase.end_platform
+
+    async def fail(**kwargs):
+        raise ServiceUnavailableError("lost")
+
+    p.knowbase.end_platform = fail
+    assert await p.deliveries.check_consents() == 0
+    p.knowbase.end_platform = original
+    assert await p.deliveries.check_consents() == 1
+    assert p.runtime.cancelled == [started.run_id]
+    assert p.knowbase.ended == [
+        dict(subject=OWNER, kind="rerun", ref=str(found.id), reason="cancelled")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_assigned_review_exposes_rerun_conclusion_but_not_test_files(p):
+    from app.application.services.lab_desk import current_items
+    from app.interfaces.endpoints.knowbot_routes import _detail
+
+    request, expert, _ = await p.self_expert()
+    found = await p.deliveries.submit(OWNER, str(expert.id), PUBLIC, user_token)
+    started = await p.deliveries.start_rerun(str(found.id), "ops")
+    p.runtime.results[started.run_id] = result(started.run_id, "passed")
+    await p.creation.refresh(str(started.id))
+    board = KnowbotBoard(p.repo, knowbase=p.knowbase, now=lambda: NOW)
+    view = await board.life(str(request.id))
+    [item] = [i for i in current_items(view, NOW) if i.kind == "review"]
+    permitted = await board.checked_reviews(item.life)
+    detail = await _detail(permitted, p.creation, admin=True)
+    [delivery] = detail["experts"][0]["deliveries"]
+    assert (
+        delivery["rerun"]["status"] == "passed" and delivery["rerun"]["report"] is None
+    )
+    assert delivery["rerun_authorized"] is True
+    assert not detail["drafts"]
+    assert all(
+        e["kind"] not in ("test_started", "test_finished") for e in detail["timeline"]
+    )
+    p.knowbase.live_scopes.pop(("review", str(found.id)))
+    assert not (await board.checked_reviews(item.life)).deliveries
+
+
+@pytest.mark.asyncio
+async def test_withdrawal_during_rerun_setup_prevents_dispatch(p):
+    _, expert, _ = await p.self_expert()
+    found = await p.deliveries.submit(OWNER, str(expert.id), PUBLIC, user_token)
+    count = len(p.runtime.started)
+    original = p.runtime.model_key
+
+    async def revoke(*args, **kwargs):
+        p.knowbase.live_scopes.pop(("rerun", str(found.id)))
+        return await original(*args, **kwargs)
+
+    p.runtime.model_key = revoke
+    with pytest.raises(ConcurrencyConflictError):
+        await p.deliveries.start_rerun(str(found.id), "ops")
+    assert len(p.runtime.started) == count

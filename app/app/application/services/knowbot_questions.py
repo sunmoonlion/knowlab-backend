@@ -19,12 +19,14 @@ from app.application.errors.exceptions import (
 )
 from app.application.ports.knowbots import (
     DraftRecord,
+    KnowbaseDeliveryClient,
     KnowlabRepository,
     QuestionRecord,
     RequestRecord,
     RuntimeTestClient,
     TestRecord,
 )
+from app.application.services.knowbot_grants import process_live
 from app.domain.knowbots.drafts import ask_before_source, case_question_digest
 from app.domain.knowbots.lifecycle import ACTIVE_TESTS
 from app.domain.knowbots.test_run import (
@@ -92,7 +94,9 @@ class KnowbotQuestionService:
         runtimes: RuntimeTestClient,
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        knowbase: KnowbaseDeliveryClient | None = None,
     ) -> None:
+        self.knowbase = knowbase
         self.repo = repo
         self.runtimes = runtimes
         self.now = now
@@ -106,6 +110,19 @@ class KnowbotQuestionService:
         request = await self.repo.get_request(draft.request_id)
         assert request is not None
         return question, draft, request
+
+    async def _rerun_live(self, test: TestRecord, owner: str) -> bool:
+        rows = [
+            d
+            for d in await self.repo.list_deliveries([test.request_id])
+            if d.rerun_test_id == test.id
+        ]
+        if len(rows) != 1:
+            return False
+        for kind in ("review", "rerun"):
+            if not await process_live(self.knowbase, rows[0], owner, kind):
+                return False
+        return True
 
     async def _running(self, question: QuestionRecord) -> TestRecord | None:
         """问这个问题的那次测试，还在跑才回。"""
@@ -149,11 +166,14 @@ class KnowbotQuestionService:
             if test is None:
                 continue
             q, draft, request = await self._with_context(question)
+            if test.mode == "rerun" and (
+                operator or not await self._rerun_live(test, request.owner_subject)
+            ):
+                continue
             if q.kind == "tool_approval" and not self._waiting_for(test, q):
                 continue
             if operator and (
-                test.mode not in ("platform", "rerun")
-                or not await self._shown_to_operator(draft)
+                test.mode != "platform" or not await self._shown_to_operator(draft)
             ):
                 continue  # 自助测的或未授权：运营看不到
             out.append((q, draft, request, test))
@@ -171,7 +191,7 @@ class KnowbotQuestionService:
             test is None
             or draft is None
             or test.draft_id != draft.id
-            or test.mode not in ("platform", "rerun")
+            or test.mode != "platform"
             or not await self._shown_to_operator(draft)
         ):
             raise NotFoundError("No such question", code="question_not_found")
@@ -257,7 +277,9 @@ class KnowbotQuestionService:
                 if test is None or test.draft_id != draft.id:
                     continue
                 pending = self._waiting_for(test, item)
-                if pending and test.mode in ("platform", "rerun"):
+                if pending and test.mode == "rerun":
+                    pending = await self._rerun_live(test, owner)
+                if pending and test.mode == "platform":
                     if entrusted is None:
                         entrusted = await self._shown_to_operator(draft)
                     pending = entrusted
@@ -288,10 +310,11 @@ class KnowbotQuestionService:
         test = await self.repo.find_test_by_run(item.run_id)
         if not test or test.draft_id != draft.id or test.request_id != request.id:
             raise NotFoundError("No such permission", code="question_not_found")
-        live = self._waiting_for(test, item) and (
-            test.mode not in ("platform", "rerun")
-            or await self._shown_to_operator(draft)
-        )
+        live = self._waiting_for(test, item)
+        if live and test.mode == "rerun":
+            live = await self._rerun_live(test, owner)
+        if live and test.mode == "platform":
+            live = await self._shown_to_operator(draft)
         given = None
         if action is not None:
             if (
@@ -439,6 +462,10 @@ class KnowbotQuestionService:
                     request.owner_subject != owner
                     or test is None
                     or question.route != "user"
+                    or (
+                        test.mode == "rerun"
+                        and not await self._rerun_live(test, request.owner_subject)
+                    )
                 ):
                     raise NotFoundError("No such question", code="question_not_found")
             else:
@@ -511,6 +538,13 @@ class KnowbotQuestionService:
             if q.kind != "tool_approval" and q.answer is not None and q.sent_at is None
         ]
         if not ready:
+            return
+        test = await self.repo.find_test_by_run(run_id)
+        if (
+            test
+            and test.mode == "rerun"
+            and not await self._rerun_live(test, request.owner_subject)
+        ):
             return
         body = AnswersV1(
             contract=CONTRACT,

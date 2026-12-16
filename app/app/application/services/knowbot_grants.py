@@ -6,10 +6,16 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
+from app.application.errors.exceptions import (
+    AppException,
+    ConcurrencyConflictError,
+    ServiceUnavailableError,
+)
 from app.application.ports.knowbots import (
     AcceptanceRecord,
     DeliveryRecord,
     GrantRecord,
+    KnowbaseDeliveryClient,
 )
 from app.domain.knowbots.platform_grants import live
 
@@ -45,6 +51,55 @@ def self_acceptance(
 
 
 def reviewing(delivery: DeliveryRecord) -> bool:
-    """这次交付还在审、作者给审核员的授权还在：运营看得到这一版的清单与测试（SDD 0046
-    第五节「交审时本人授权审核员看这次交付，审完撤销」）。"""
+    """仅判断本地是否在审。实际访问还要核实 KnowBase 的本人决定。"""
     return delivery.status == "reviewing" and delivery.consent_ended_at is None
+
+
+async def process_live(
+    client: KnowbaseDeliveryClient | None,
+    delivery: DeliveryRecord,
+    owner: str,
+    kind: str,
+) -> bool | None:
+    """True 全部有效，False 已结束，None 来源或范围待核，禁止按撤回结案。"""
+    if not reviewing(delivery) or (
+        kind == "rerun"
+        and (not delivery.needs_rerun or delivery.consents.get("rerun_ended_at"))
+    ):
+        return False
+    expected = delivery.consents.get(kind)
+    if (
+        not client
+        or owner != delivery.submitted_by
+        or type(expected) is not int
+        or expected <= 0
+    ):
+        return None
+    try:
+        live = await client.platform_consent_live(
+            subject=owner, kind=kind, ref=str(delivery.id)
+        )
+    except AppException:
+        return None
+    if type(live) is not int or live not in (0, expected):
+        return None
+    return live == expected
+
+
+async def require_process(
+    client: KnowbaseDeliveryClient | None,
+    delivery: DeliveryRecord,
+    owner: str,
+    *,
+    rerun: bool = False,
+) -> None:
+    for kind in ("review", "rerun") if rerun else ("review",):
+        live = await process_live(client, delivery, owner, kind)
+        if live is None:
+            raise ServiceUnavailableError(
+                "Could not verify delivery authorization", code="consent_unavailable"
+            )
+        if not live:
+            raise ConcurrencyConflictError(
+                "Delivery authorization has ended", code="consent_ended"
+            )

@@ -33,6 +33,7 @@ from app.application.ports.knowbots import (
     DraftRecord,
     ExpertRecord,
     GrantRecord,
+    KnowbaseDeliveryClient,
     KnowlabRepository,
     QuestionRecord,
     RequestRecord,
@@ -40,7 +41,11 @@ from app.application.ports.knowbots import (
     TestRecord,
 )
 from app.application.services.knowbot_experts import shown_to_author, stage_of
-from app.application.services.knowbot_grants import live_incubation, reviewing
+from app.application.services.knowbot_grants import (
+    live_incubation,
+    process_live,
+    reviewing,
+)
 from app.application.services.knowbot_service import parse_id
 from app.domain.knowbots.drafts import MANIFEST_SCHEMA
 from app.domain.knowbots.lifecycle import (
@@ -63,6 +68,8 @@ class Life:
     experts: tuple[ExpertRecord, ...] = ()
     grants: tuple[GrantRecord, ...] = ()
     deliveries: tuple[DeliveryRecord, ...] = ()
+    rerun_access: dict[uuid.UUID, bool | None] = field(default_factory=dict)
+    rerun_result: TestRecord | None = None
 
     def deliveries_of(self, expert_id: uuid.UUID) -> tuple[DeliveryRecord, ...]:
         """这一版专家的交付过程，按提交先后。"""
@@ -168,7 +175,17 @@ def operator_view(life: Life, now: datetime) -> Life | None:
     tests = tuple(
         t
         for t in life.tests
-        if t.draft_id in shown and (t.mode in ("platform", "rerun") or t.id in reviewed)
+        if t.draft_id in shown
+        and (
+            t.mode == "platform"
+            or t.id in reviewed
+            or (
+                t.mode == "rerun"
+                and any(
+                    reviewing(d) and d.rerun_test_id == t.id for d in life.deliveries
+                )
+            )
+        )
     )
     return replace(
         life,
@@ -207,9 +224,27 @@ class KnowbotBoard:
         repo: KnowlabRepository,
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        knowbase: KnowbaseDeliveryClient | None = None,
     ) -> None:
         self.repo = repo
         self.now = now
+        self.knowbase = knowbase
+
+    async def checked_reviews(self, life: Life) -> Life:
+        """核对交审与重跑各自的当前依据。其他独立委托仍按自己的范围办理。"""
+        visible = []
+        access = {}
+        owner = life.request.owner_subject
+        for delivery in life.deliveries:
+            if delivery.status == "reviewing":
+                if not await process_live(self.knowbase, delivery, owner, "review"):
+                    continue
+                if delivery.needs_rerun:
+                    access[delivery.id] = await process_live(
+                        self.knowbase, delivery, owner, "rerun"
+                    )
+            visible.append(delivery)
+        return replace(life, deliveries=tuple(visible), rerun_access=access)
 
     async def staff_lives(self, job: str, actor_id: uuid.UUID | None) -> list[Life]:
         return await self._assemble(
@@ -229,8 +264,12 @@ class KnowbotBoard:
         lives = await self._assemble(requests)
         if not operator:
             return lives
-        now = self.now()
-        return [v for life in lives if (v := operator_view(life, now)) is not None]
+        return [
+            v
+            for life in lives
+            if (v := operator_view(await self.checked_reviews(life), self.now()))
+            is not None
+        ]
 
     async def life(
         self,
@@ -252,7 +291,7 @@ class KnowbotBoard:
         life = assembled[0]
         if not operator:
             return life
-        shown = operator_view(life, self.now())
+        shown = operator_view(await self.checked_reviews(life), self.now())
         if shown is None:
             raise NotFoundError("No such request", code="request_not_found")
         return shown
@@ -665,6 +704,9 @@ def timeline(life: Life, *, for_user: bool) -> list[dict[str, Any]]:
             ok=review.get("ok"),
         )
     for t in life.tests:
+        # A delivery assignment can see a conclusion without the author's test history.
+        if t.draft_id not in labels:
+            continue
         refs = {"test_id": str(t.id), "number": t.number, "label": labels[t.draft_id]}
         add(t.started_at, "test_started", t.started_by, **refs)
         add(t.finished_at, "test_finished", None, status=t.status, **refs)

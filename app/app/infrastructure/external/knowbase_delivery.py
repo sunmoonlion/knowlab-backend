@@ -21,6 +21,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from app.application.errors.exceptions import BadGatewayError
+from app.domain.knowbots.delivery import basis
 from app.infrastructure.external.knowbase_client import (
     KnowbaseClient,
     KnowbaseRefused,
@@ -49,6 +50,10 @@ class KnowbaseDelivery(KnowbaseClient):
         """拒了的照 knowbase 给的 code 抛 BadGatewayError（应用层不认这里的异常）。"""
         try:
             return await super()._send(*args, **kwargs)
+        except ValueError as exc:
+            raise BadGatewayError(
+                "Invalid response from knowbase", code="knowbase_contract_invalid"
+            ) from exc
         except KnowbaseRefused as exc:
             raise BadGatewayError(
                 f"knowbase refused: {exc.code}"[:200], code=exc.code[:64]
@@ -137,13 +142,38 @@ class KnowbaseDelivery(KnowbaseClient):
     async def consent_platform(
         self, user_token: str, *, kind: str, ref: str, items: list[dict[str, Any]]
     ) -> int:
-        _, body, _ = await self._send(
+        status, body, _ = await self._send(
             "POST",
             "/platform-consents",
             user_token,
             json={"kind": kind, "ref": ref, "items": items},
         )
-        return len(body) if isinstance(body, list) else 0
+        expected = {(i["material_id"], i["version_no"]) for i in items} or {
+            (None, None)
+        }
+        if (
+            status != 201
+            or not isinstance(body, list)
+            or len(body) != len(expected)
+            or any(
+                not isinstance(row, dict)
+                or row.get("use") != basis(kind, ref)
+                or "version_no" not in row
+                or (
+                    row["version_no"] is not None and type(row["version_no"]) is not int
+                )
+                or (
+                    row.get("material_id") is not None
+                    and not isinstance(row["material_id"], str)
+                )
+                for row in body
+            )
+            or {(row.get("material_id"), row["version_no"]) for row in body} != expected
+        ):
+            raise BadGatewayError(
+                "Invalid platform scope", code="knowbase_contract_invalid"
+            )
+        return len(body)
 
     async def end_platform(
         self, *, subject: str, kind: str, ref: str, reason: str
@@ -164,13 +194,20 @@ class KnowbaseDelivery(KnowbaseClient):
         """本人给这次平台过程留的依据还有几份有效（只读；作者在 knowbase 总栏撤了就是
         0）。knowbase 按架构不调别的应用，由 knowlab 后台来查。"""
         token = await self._service_token("user-data-grant-test")
-        _, body, _ = await self._send(
+        status, body, _ = await self._send(
             "GET",
             f"/service/platform-processes/{_segment(kind)}/{_segment(ref)}",
             token,
             params={"subject": subject},
         )
-        if not isinstance(body, dict) or not isinstance(body.get("live"), int):
+        if (
+            status != 200
+            or not isinstance(body, dict)
+            or body.get("kind") != kind
+            or body.get("ref") != ref
+            or type(body.get("live")) is not int
+            or body["live"] < 0
+        ):
             raise BadGatewayError(
                 "knowbase answered the process outside user-data/v2",
                 code="knowbase_contract_invalid",

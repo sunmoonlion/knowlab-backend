@@ -57,6 +57,8 @@ from app.application.ports.knowbots import (
 )
 from app.application.services.knowbot_grants import (
     live_incubation,
+    process_live,
+    require_process,
     reviewing,
     self_acceptance,
 )
@@ -182,6 +184,10 @@ def cases_for_test(
             ):
                 preset.setdefault(key, value)
     return merged
+
+
+STOP_PENDING = "rerun stop pending"
+START_PENDING = "rerun start pending"
 
 
 class KnowbotCreationService:
@@ -608,10 +614,14 @@ class KnowbotCreationService:
             for e in await self.repo.list_experts([draft.request_id])
             if e.draft_id == draft.id
         }
-        return any(
-            d.expert_id in experts and reviewing(d)
-            for d in await self.repo.list_deliveries([draft.request_id])
-        )
+        request = await self.repo.get_request(draft.request_id)
+        if request:
+            for delivery in await self.repo.list_deliveries([draft.request_id]):
+                if delivery.expert_id in experts and await process_live(
+                    self.knowbase, delivery, request.owner_subject, "review"
+                ):
+                    return True
+        return False
 
     async def _test_grant(self, draft: DraftRecord) -> GrantRecord:
         """Only an active grant for this exact draft can fund a platform test."""
@@ -1038,6 +1048,20 @@ class KnowbotCreationService:
         """问运行方结果；有了结论就记下（通过的出专家）。测完了还缺的产出补取。"""
         test, request = await self.test_with_request(test_id)
         if test.status in ACTIVE_TESTS:
+            if test.mode == "rerun":
+                # 重跑输入已经冻结，撤权或结果未明时不补送问题和资料。
+                if test.error not in (STOP_PENDING, START_PENDING) and self.on_refresh:
+                    await self.on_refresh(test, request)
+                result = await self.runtimes.status(request.runtime, test.run_id)
+                if result.run_id != test.run_id:
+                    raise _conflict("The runtime answered another run", "run_mismatch")
+                if result.final:
+                    await self._finish(test.id, result)
+                elif test.error != STOP_PENDING:
+                    await self._progress(test.id, result)
+                updated = await self.repo.get_test(test.id)
+                assert updated is not None
+                return updated
             if self.on_refresh is not None:
                 await self.on_refresh(test, request)  # 先补送答过但没送到的答案
             if self.test_data is not None:
@@ -1164,6 +1188,7 @@ class KnowbotCreationService:
                 test.id,
                 status=status_from_run(result.status),
                 report=result.model_dump(mode="json"),
+                error=None if test.error == START_PENDING else test.error,
             )
             if result.questions:
                 await self.repo.add_questions(
@@ -1285,20 +1310,28 @@ class KnowbotCreationService:
                 pass  # 到期自己失效
 
     async def stop_rerun(self, test_id: uuid.UUID, reason: str) -> None:
-        """停下在跑的平台重跑（作者撤回交付、审成不过）：叫运行方停，停不成（运行方还没
-        有停的接口、连不上）照样撤这次签的机器授权、把测试记成平台出错——读不到数据，
-        运行方那头也会停在读数据那一步。"""
-        test = await self.repo.get_test(test_id)
-        if test is None or test.status not in ACTIVE_TESTS or test.mode != "rerun":
-            return
+        """先记停跑请求。回执未明只查原运行，不能把本地撤权当作运行方已停。"""
+        async with self.repo.transaction():
+            test = await self.repo.get_test(test_id, for_update=True)
+            if (
+                test is None
+                or test.status not in ACTIVE_TESTS
+                or test.mode != "rerun"
+                or test.error == STOP_PENDING
+            ):
+                return
+            await self.repo.update_test(test.id, error=STOP_PENDING)
         request = await self.repo.get_request(test.request_id)
         assert request is not None
         try:
-            await self.runtimes.cancel(request.runtime, test.run_id)
+            result = await self.runtimes.cancel(request.runtime, test.run_id)
         except AppException as exc:
-            log.warning("rerun not cancelled test=%s code=%s", test.id, exc.code)
-        await self._end_on_platform(test.id, f"stopped: {reason}"[:200])
-        await self._wrap_up(test.id)
+            log.warning("rerun stop pending test=%s code=%s", test.id, exc.code)
+        else:
+            if result.run_id == test.run_id and result.final:
+                await self._finish(test.id, result, cancel_reason=reason)
+                return
+        await self._revoke_machine_grants(test.case_grants)
 
     # ---------- 测试证据进产出区（0043 第 2.6、4.2 节） ----------
     async def _evidence(self, test_id: uuid.UUID) -> None:
@@ -1395,6 +1428,9 @@ class KnowbotCreationService:
         draft = await self.repo.get_draft(expert.draft_id)
         request = await self.repo.get_request(delivery.request_id)
         assert reviewed is not None and draft is not None and request is not None
+        await require_process(
+            self.knowbase, delivery, request.owner_subject, rerun=True
+        )
         _require_testable_manifest(draft.manifest)
         if reviewed.environment_id is None or reviewed.workspace_root is None:
             raise _conflict(
@@ -1482,12 +1518,35 @@ class KnowbotCreationService:
             async with self.repo.transaction():
                 await self.repo.update_test(test.id, case_grants=grants)
         try:
-            result = await self.runtimes.start(request.runtime, run)
+            current = await self.repo.get_delivery(delivery.id)
+            if (
+                not current
+                or not reviewing(current)
+                or current.rerun_test_id != delivery.rerun_test_id
+            ):
+                raise _conflict("This delivery changed", "delivery_state")
+            await require_process(
+                self.knowbase, current, request.owner_subject, rerun=True
+            )
         except AppException as exc:
-            await self._end_on_platform(test.id, f"start failed: {exc.code}")
+            await self._end_on_platform(test.id, f"start refused: {exc.code}")
             await self._revoke_machine_grants(grants)
             raise
-        if result.final:
+        try:
+            result = await self.runtimes.start(request.runtime, run)
+        except AppException as exc:
+            log.warning("rerun start pending test=%s code=%s", test.id, exc.code)
+            result = None
+        if result is None or result.run_id != test.run_id:
+            async with self.repo.transaction():
+                current_test = await self.repo.get_test(test.id, for_update=True)
+                if (
+                    current_test
+                    and current_test.status == "queued"
+                    and not current_test.error
+                ):
+                    await self.repo.update_test(test.id, error=START_PENDING)
+        elif result.final:
             await self._finish(test.id, result)
         else:
             await self._progress(test.id, result)

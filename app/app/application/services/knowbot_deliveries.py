@@ -50,6 +50,11 @@ from app.application.ports.knowbots import (
     TestRecord,
 )
 from app.application.services.knowbot_experts import KnowbotExpertService, stage_of
+from app.application.services.knowbot_grants import (
+    process_live,
+    require_process,
+    reviewing,
+)
 from app.application.services.knowbot_service import KnowbotCreationService, parse_id
 from app.domain.knowbots.delivery import (
     AUTO_REVIEWER,
@@ -341,7 +346,12 @@ class KnowbotDeliveryService:
 
         if body.listing == "self" and (record.auto_check or {}).get("passed"):
             return await self._decide(
-                record.id, approved=True, reason="", category=None, by=AUTO_REVIEWER
+                record,
+                owner_subject,
+                approved=True,
+                reason="",
+                category=None,
+                by=AUTO_REVIEWER,
             )
         return await self._reload(record.id)
 
@@ -444,7 +454,7 @@ class KnowbotDeliveryService:
         async with self.repo.transaction():
             current = await self.repo.get_delivery(found.id, for_update=True)
             assert current is not None
-            still = current.status == "reviewing" and current.consent_ended_at is None
+            still = reviewing(current) and not current.consents.get("rerun_ended_at")
             if still:
                 await self.repo.update_delivery(
                     found.id,
@@ -479,6 +489,7 @@ class KnowbotDeliveryService:
                 code="self_review_forbidden",
             )
         if body.approved:
+            await require_process(self.knowbase, found, request.owner_subject)
             if found.needs_rerun:
                 rerun = (
                     None
@@ -506,7 +517,8 @@ class KnowbotDeliveryService:
                     "The bound data cannot go with this listing", str(check["problem"])
                 )
         return await self._decide(
-            found.id,
+            found,
+            request.owner_subject,
             approved=body.approved,
             reason=body.reason.strip(),
             category=body.category,
@@ -538,11 +550,7 @@ class KnowbotDeliveryService:
         return done
 
     async def check_consents(self, limit: int = 100) -> int:
-        """后台每分钟：在审的交付，作者给审核员留的依据
-        （`platform:knowlab:review:<交付>`）还在不在。作者在 knowbase 总栏撤了，就照
-        作者撤回处理：停在跑的重跑、撤重跑的授权、交付记撤回（撤回人是作者），运营随之
-        看不到清单与测试。knowbase 按架构不调别的应用，所以由这边来查（决定 10-30）。
-        没在 knowbase 留依据的（没绑数据）不用查。回撤回了几次。"""
+        """按过程独立轮询。撤审核按作者撤回办理，只撤重跑则保留审核和已有结论。"""
         if self.knowbase is None:
             return 0
         done = 0
@@ -550,50 +558,55 @@ class KnowbotDeliveryService:
             (
                 d
                 for d in await self.repo.list_deliveries(status="reviewing")
-                if d.consent_ended_at is None and int(d.consents.get("review") or 0) > 0
+                if reviewing(d)
             ),
-            # 轮换：最久没查的先查，一轮最多 limit 个，下一轮接着查后面的
-            key=lambda d: str(d.consents.get("checked_at") or ""),
+            key=lambda d: (str(d.consents.get("checked_at") or ""), d.id),
         )[:limit]
         for found in waiting:
             request = await self.repo.get_request(found.request_id)
             assert request is not None
+            owner = request.owner_subject
+            review = await process_live(self.knowbase, found, owner, "review")
+            rerun_ended = False
             try:
-                live = await self.knowbase.platform_consent_live(
-                    subject=request.owner_subject, kind="review", ref=str(found.id)
-                )
-            except AppException as exc:
-                log.warning(
-                    "delivery consent not checked delivery=%s code=%s",
-                    found.id,
-                    exc.code,
-                )
-                continue
-            if live > 0:
-                async with self.repo.transaction():
-                    current = await self.repo.get_delivery(found.id, for_update=True)
-                    assert current is not None
-                    await self.repo.update_delivery(
-                        found.id,
-                        consents={
-                            **current.consents,
-                            "checked_at": self.now().isoformat(),
-                        },
+                if review is False:
+                    withdrawn = await self._withdraw(
+                        found, by=owner, reason=WITHDRAWN_IN_KNOWBASE, background=True
                     )
-                continue
-            try:
-                withdrawn = await self._withdraw(
-                    found,
-                    by=request.owner_subject,
-                    reason=WITHDRAWN_IN_KNOWBASE,
-                    background=True,
-                )
+                    done += withdrawn.status == "withdrawn"
+                    continue
+                if (
+                    found.needs_rerun
+                    and not found.consents.get("rerun_ended_at")
+                    and await process_live(self.knowbase, found, owner, "rerun")
+                    is False
+                ):
+                    await self._stop_rerun(found, "rerun consent withdrawn")
+                    await self.knowbase.end_platform(
+                        subject=owner,
+                        kind="rerun",
+                        ref=str(found.id),
+                        reason="cancelled",
+                    )
+                    rerun_ended = True
             except AppException as exc:
                 log.warning(
-                    "delivery not withdrawn delivery=%s code=%s", found.id, exc.code
+                    "delivery sync pending delivery=%s code=%s", found.id, exc.code
                 )
-                continue
-            done += withdrawn.status == "withdrawn"
+            # 来源不可达的也轮换，避免单个异常让队尾永久得不到检查。
+            async with self.repo.transaction():
+                current = await self.repo.get_delivery(found.id, for_update=True)
+                if not current or not reviewing(current):
+                    continue
+                consents = {**current.consents, "checked_at": self.now().isoformat()}
+                if (
+                    rerun_ended
+                    and not consents.get("rerun_ended_at")
+                    and current.rerun_test_id == found.rerun_test_id
+                ):
+                    consents["rerun_ended_at"] = self.now().isoformat()
+                    done += 1
+                await self.repo.update_delivery(found.id, consents=consents)
         return done
 
     # ---------- 名录（0044 第三节；0043 第 4.4 节） ----------
@@ -809,18 +822,23 @@ class KnowbotDeliveryService:
 
     async def _decide(
         self,
-        delivery_id: uuid.UUID,
+        candidate: DeliveryRecord,
+        owner: str,
         *,
         approved: bool,
         reason: str,
         category: str | None,
         by: str,
     ) -> DeliveryRecord:
+        await require_process(self.knowbase, candidate, owner)
+        delivery_id = candidate.id
         now = self.now()
         async with self.repo.transaction():
             found = await self.repo.get_delivery(delivery_id, for_update=True)
             assert found is not None
-            if found.status != "reviewing":
+            if not reviewing(found) or (
+                approved and found.rerun_test_id != candidate.rerun_test_id
+            ):
                 raise _conflict("Already decided", "delivery_decided")
             await self.repo.update_delivery(
                 found.id,
@@ -1197,7 +1215,11 @@ class KnowbotDeliveryService:
         kinds = [
             k
             for k in ("review", "rerun")
-            if always or int(delivery.consents.get(k) or 0) > 0
+            if always
+            or (
+                delivery.consents.get(k)
+                and not (k == "rerun" and delivery.consents.get("rerun_ended_at"))
+            )
         ]
         if kinds and self.knowbase is None:
             return 0

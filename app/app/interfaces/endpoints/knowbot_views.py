@@ -261,6 +261,8 @@ def delivery_view(found: DeliveryRecord, life: Life, *, admin: bool) -> dict[str
     哪个词，不带原文）、许可预查、重跑的结论（审核员看结果、不看原始数据）、审核结论、
     进没进 knowmart 小店。"""
     rerun = life.test(found.rerun_test_id)
+    if life.rerun_result and life.rerun_result.id == found.rerun_test_id:
+        rerun = life.rerun_result
     check = found.binding_check or {}
     view: dict[str, Any] = {
         "delivery_id": str(found.id),
@@ -304,6 +306,7 @@ def delivery_view(found: DeliveryRecord, life: Life, *, admin: bool) -> dict[str
     }
     if admin:
         view |= {
+            "rerun_authorized": life.rerun_access.get(found.id),
             "submitted_by": found.submitted_by,
             "decided_by": found.decided_by,
             "withdrawn_by": found.withdrawn_by,

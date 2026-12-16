@@ -237,8 +237,14 @@ def current_items(life: Life, now: datetime) -> list[Item]:
             continue
         # Only the handback or submitted package, never the author's test files.
         test = life.test(expert.test_id)
+        rerun = (
+            life.test(delivery.rerun_test_id) if delivery and kind == "review" else None
+        )
         view = replace(
             blank,
+            rerun_result=replace(rerun, report=None, evidence=None)
+            if rerun and rerun.mode == "rerun" and rerun.draft_id == expert.draft_id
+            else None,
             experts=(expert,),
             deliveries=(delivery,) if delivery else (),
             tests=(replace(test, report=None, evidence=None),) if test else (),
@@ -385,6 +391,15 @@ class LabDesk:
         current = next((i for i in candidates if i.id == item.id), None)
         await self._confirm(item, current, proof, lock=lock)
 
+    async def _permitted(self, item: Item) -> Item | None:
+        if item.kind != "review":
+            return item
+        life = await self.board.checked_reviews(item.life)
+        if not life.deliveries:
+            self.awaiting_verification = True
+            return None
+        return replace(item, life=life)
+
     async def items(
         self,
         request_id: UUID | None = None,
@@ -422,10 +437,15 @@ class LabDesk:
                 checks.append((item, proof))
             elif assigned_only:
                 continue
+            allowed = await self._permitted(item)
+            if allowed is None:
+                if after is not None:
+                    raise changed()
+                continue
             if after is not None:
                 after = None
                 continue
-            visible.append(item)
+            visible.append(allowed)
             if limit is not None and len(visible) >= limit:
                 break
         if after is not None:
@@ -483,7 +503,7 @@ class LabDesk:
                 if original.assigned(self.board.now()):
                     raise changed()
                 proof = await self._clearance(original, "claim")
-                if not proof:
+                if not proof or not await self._permitted(original):
                     raise unavailable()
             await self.repo.lock_request(request_id)
             previous = await self.repo.assignment_receipt(body.operation_id)
@@ -639,7 +659,7 @@ class LabDesk:
                 ):
                     raise changed()
                 proof = await self._clearance(item, "decision" if write else "inspect")
-                if not proof:
+                if not proof or not await self._permitted(item):
                     raise unavailable()
                 if write:
                     await self.repo.lock_request(request_id)

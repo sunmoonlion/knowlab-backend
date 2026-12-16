@@ -109,7 +109,9 @@ def wired(monkeypatch: pytest.MonkeyPatch):
     app.dependency_overrides[knowbot_routes.get_web_knowbase_token_provider] = lambda: (
         user_token
     )
-    app.dependency_overrides[knowbot_routes.board_service] = lambda: KnowbotBoard(repo)
+    app.dependency_overrides[knowbot_routes.board_service] = lambda: KnowbotBoard(
+        repo, knowbase=knowbase
+    )
     app.dependency_overrides[knowbot_routes.question_service] = lambda: asks
     app.dependency_overrides[knowbot_routes.platform_service] = lambda: (
         KnowbotPlatformService(repo)
@@ -311,6 +313,19 @@ async def test_the_whole_life_through_the_api(wired, monkeypatch, tmp_path) -> N
         assert (await c.get("/api/admin/v1/knowbot-categories")).json()["categories"][
             0
         ] == "finance.securities_advisory"
+        kb = app.dependency_overrides[knowbot_routes.delivery_service]().knowbase
+        kb.fail = True
+        assert (await c.get("/api/admin/v1/knowbot-board/delivery")).json()[
+            "items"
+        ] == []
+        blocked = await c.post(
+            f"/api/admin/v1/knowbot-deliveries/{delivery_id}/review",
+            json={"approved": True},
+            headers=ADMIN,
+        )
+        assert blocked.status_code == 404
+        assert not knowmart.delivered
+        kb.fail = False
         reviewed = await c.post(
             f"/api/admin/v1/knowbot-deliveries/{open_one['delivery_id']}/review",
             json={"approved": True},

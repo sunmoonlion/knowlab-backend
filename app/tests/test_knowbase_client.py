@@ -233,3 +233,64 @@ async def test_invalid_service_lifetime_is_never_cached(ttl):
         await api._service_token("user-data-read")
     assert await api._service_token("user-data-read") == "valid"
     assert oidc.exchange_client_credentials.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        dict(kind="rerun"),
+        dict(ref="other"),
+        dict(live=True),
+        dict(live=-1),
+        dict(live="1"),
+    ],
+)
+async def test_delivery_process_requires_exact_receipt(monkeypatch, patch):
+    from unittest.mock import AsyncMock
+
+    from app.application.errors.exceptions import BadGatewayError
+    from app.infrastructure.external.knowbase_delivery import KnowbaseDelivery
+
+    svc = KnowbaseDelivery(environ())
+    monkeypatch.setattr(svc, "_service_token", AsyncMock(return_value="fixture"))
+    monkeypatch.setattr(
+        svc,
+        "_send",
+        AsyncMock(
+            return_value=(200, dict(kind="review", ref="one", live=1) | patch, {})
+        ),
+    )
+    with pytest.raises(BadGatewayError):
+        await svc.platform_consent_live(subject="author", kind="review", ref="one")
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        dict(use="platform:knowlab:review:two"),
+        dict(version_no=True),
+        dict(material_id="other"),
+        dict(version_no=2),
+    ],
+)
+async def test_delivery_process_checks_material_and_version(monkeypatch, patch):
+    from unittest.mock import AsyncMock
+
+    from app.application.errors.exceptions import BadGatewayError
+    from app.infrastructure.external.knowbase_delivery import KnowbaseDelivery
+
+    svc = KnowbaseDelivery(environ())
+    entry = dict(material_id="one", version_no=1)
+    monkeypatch.setattr(
+        svc,
+        "_send",
+        AsyncMock(
+            return_value=(
+                201,
+                [dict(use="platform:knowlab:review:one", **entry) | patch],
+                {},
+            )
+        ),
+    )
+    with pytest.raises(BadGatewayError):
+        await svc.consent_platform("fixture", kind="review", ref="one", items=[entry])

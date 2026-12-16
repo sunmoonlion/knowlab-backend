@@ -49,7 +49,9 @@ def incubation_client() -> KnowbenchIncubationClient:
 
 
 def knowbot_question_service(session: AsyncSession) -> KnowbotQuestionService:
-    return KnowbotQuestionService(SqlKnowlabRepository(session), runtime_clients())
+    return KnowbotQuestionService(
+        SqlKnowlabRepository(session), runtime_clients(), knowbase=knowbase_delivery()
+    )
 
 
 @lru_cache(maxsize=1)
@@ -67,7 +69,9 @@ def knowbase_delivery() -> KnowbaseDelivery | None:
 
 def knowbot_service(session: AsyncSession) -> KnowbotCreationService:
     repo = SqlKnowlabRepository(session)
-    questions = KnowbotQuestionService(repo, runtime_clients())
+    questions = KnowbotQuestionService(
+        repo, runtime_clients(), knowbase=knowbase_delivery()
+    )
     return KnowbotCreationService(
         repo,
         runtime_clients(),
@@ -101,7 +105,7 @@ def knowbot_test_data(session: AsyncSession) -> KnowbotTestData | None:
         repo,
         KnowbaseDataV2(),
         KnowfeedSupply(),
-        KnowbotQuestionService(repo, runtime_clients()),
+        KnowbotQuestionService(repo, runtime_clients(), knowbase=knowbase_delivery()),
         supply_enabled=os.environ.get("KNOWLAB_DATA_SUPPLY_ENABLED", "").lower()
         in ("1", "true", "yes"),
         max_wait_seconds=MAX_WAIT_SECONDS,
@@ -144,7 +148,7 @@ def knowbot_library_service(session: AsyncSession) -> KnowbotLibraryService:
 
 def knowbot_board(session: AsyncSession) -> KnowbotBoard:
     """两端的栏、大类、详情页（只读）。"""
-    return KnowbotBoard(SqlKnowlabRepository(session))
+    return KnowbotBoard(SqlKnowlabRepository(session), knowbase=knowbase_delivery())
 
 
 def knowbot_platform_service(session: AsyncSession) -> KnowbotPlatformService:
