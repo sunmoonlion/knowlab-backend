@@ -121,6 +121,7 @@ from app.domain.knowbots.platform_grants import (
     LightAcceptanceIn,
 )
 from app.domain.knowbots.selection import NodeEdit
+from app.domain.knowbots.test_run import AuthorPermissionDecision
 from app.domain.knowbots.workdraft import STEP_ID, MethodTemplate
 from app.domain.security import Principal
 from app.domain.security.staff_policy import PAGES
@@ -304,14 +305,11 @@ async def _detail(
 
 class AnswerBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    decision: str | None = Field(default=None, pattern=r"^(approve|deny)$")
     option_id: str | None = Field(default=None, max_length=64)
     text: str | None = Field(default=None, max_length=4000)
 
     def given(self) -> AnswerIn:
-        return AnswerIn(
-            decision=self.decision, option_id=self.option_id, text=self.text
-        )
+        return AnswerIn(option_id=self.option_id, text=self.text)
 
 
 # ---------- web端：知识库栏（SDD 0046 第六节） ----------
@@ -1142,7 +1140,7 @@ async def open_questions(
 async def answer_question(
     _: Assigned, body: AnswerBody, questions: Questions, question_id: ItemId
 ) -> JSONResponse:
-    """工具审批，和写了理由改派给我们的跑法问题，由我们答；别的归用户（C-L1）。"""
+    """代测人员只能回答按理由接手的普通问题。"""
     found = await questions.answer_as_operator(question_id, body.given())
     return _ok({"question_id": str(found.id), "sent": found.sent_at is not None})
 
@@ -1188,6 +1186,44 @@ async def execute_formal_method(
     body: ExecuteFormalMethod,
 ) -> JSONResponse:
     return _ok(await methods.execute(principal.subject, method_id, body))
+
+
+@web_router.get("/knowbot-requests/{request_id}/trial-permissions")
+async def trial_permissions(
+    principal: User, questions: Questions, request_id: ItemId
+) -> JSONResponse:
+    """The studio trial tab loads progress for this request, with no prompt details."""
+    return _ok(
+        {"items": await questions.trial_permissions(principal.subject, request_id)}
+    )
+
+
+@web_router.get("/knowbot-requests/{request_id}/trial-permissions/{question_id}")
+async def trial_permission(
+    principal: User, questions: Questions, request_id: ItemId, question_id: ItemId
+) -> JSONResponse:
+    """Reopen this trial or look up its receipt after a lost reply."""
+    return _ok(
+        (
+            await questions.permission(principal.subject, request_id, question_id)
+        ).model_dump(mode="json")
+    )
+
+
+@web_router.post("/knowbot-requests/{request_id}/trial-permissions/{question_id}")
+async def decide_trial_permission(
+    principal: User,
+    questions: Questions,
+    request_id: ItemId,
+    question_id: ItemId,
+    body: AuthorPermissionDecision,
+) -> JSONResponse:
+    """Use the signed-in author for one choice on the original request."""
+    return _ok(
+        (
+            await questions.permission(principal.subject, request_id, question_id, body)
+        ).model_dump(mode="json")
+    )
 
 
 @web_router.get("/method-units/{method_id}/executions/{run_id}")

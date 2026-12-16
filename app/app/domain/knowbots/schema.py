@@ -39,6 +39,8 @@ from app.domain.knowbots.test_run import (
     CaseOutputsV1,
     RunRequestV1,
     RunResultV1,
+    TrialPermission,
+    TrialPermissionDecision,
 )
 
 TEST_RUN = "knowbot-test-run"
@@ -49,6 +51,11 @@ DOCUMENTS: dict[str, tuple[type[BaseModel], str]] = {
     "test-run-request.schema.json": (RunRequestV1, "knowbot-test-run v1 request"),
     "test-run-result.schema.json": (RunResultV1, "knowbot-test-run v1 result"),
     "test-run-answers.schema.json": (AnswersV1, "knowbot-test-run v1 answers"),
+    "trial-permission.schema.json": (TrialPermission, "Author trial permission"),
+    "trial-permission-decision.schema.json": (
+        TrialPermissionDecision,
+        "Author trial permission decision",
+    ),
     "test-run-case-outputs.schema.json": (
         CaseOutputsV1,
         "knowbot-test-run v1 case outputs",

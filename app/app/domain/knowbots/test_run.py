@@ -12,6 +12,8 @@ knowlab 后端把一份草稿清单、验收用例（带测试集）、预算与
   问题。有人值守（所有者 2026-10-16）：跑到要人决定的地方，状态是 waiting，结果里
   列出问题；knowlab 这边运营答跑法、用户答投资判断，答完运行方接着跑。同一个问题
   重复回答：内容相同回原状态，不同则 409。等人的时间不计入超时，最长 max_wait_seconds。
+- `GET/POST …/test-runs/{run_id}/permissions/{interaction_id}`
+  由 KnowLab 作者试跑页查询执行许可、提交原生选项或查回决定。经办端只看等待进度。
 - `POST /api/internal/v1/knowbot-runtime/test-runs/{run_id}/cancel`：停下这次测试，回
   当前状态（停了是 cancelled）。knowlab 在作者撤回交付、审核员审成不过时停平台重跑，
   免得接着在作者电脑上花作者的钱（SDD 0046 第五节，10-30 交付审查第 4 条）。运行方还
@@ -31,8 +33,9 @@ from __future__ import annotations
 
 import json
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 CONTRACT = "knowbot-test-run/v1"
 RUN_ID = r"^[A-Za-z0-9._:-]{8,128}$"
@@ -282,7 +285,7 @@ class Option(Strict):
 
 
 class PendingQuestion(Strict):
-    """跑到要人决定的地方。tool_approval：能不能做这件事（运营答）；question：Codex
+    """跑到要人决定的地方。tool_approval：只显示等待作者的进度，决定回原生请求；question：Codex
     反问；ask_before：开步前的提问（key 是清单里提问的 id，答案可记回用例）；data：
     第 0 步或运行中专家提出要哪些数据（`requests`，契约 knowbase `data-request/v1` 的
     形状），作者本人确认，回答带 `data`（SDD 0046 第三节）。"""
@@ -302,8 +305,7 @@ class PendingQuestion(Strict):
 
 
 def first_route(kind: str) -> str | None:
-    """问题先归谁（C-L1，审读第 2 条）：工具审批归我们（空）；投资判断、开步前的提问
-    与要哪些数据归用户本人，运营要写理由改派给自己才能答（数据只能本人确认）。"""
+    """原生许可不参与转交，业务澄清先归作者。"""
     return None if kind == "tool_approval" else "user"
 
 
@@ -508,11 +510,54 @@ def _bytes(value: Any) -> int:
     )
 
 
+class PermissionChoice(Strict):
+    approval_kind: Literal["codex"]
+    case_id: str = Field(pattern=CASE_ID)
+    subject_digest: str = Field(pattern="^[0-9a-f]{64}$")
+    target_state_version: int = Field(strict=True, ge=0)
+    decision: Literal["accept", "decline", "cancel"]
+
+
+class AuthorPermissionDecision(PermissionChoice):
+    run_id: str = Field(pattern=RUN_ID)
+    interaction_id: UUID
+
+
+class TrialPermissionDecision(PermissionChoice):
+    owner_subject: str = Field(pattern=r"^[A-Za-z0-9._:@-]{1,512}$")
+
+
+class TrialPermission(Strict):
+    run_id: str = Field(pattern=RUN_ID)
+    interaction_id: UUID
+    case_id: str = Field(pattern=CASE_ID)
+    approval_kind: Literal["codex"]
+    subject_digest: str = Field(pattern="^[0-9a-f]{64}$")
+    target_state_version: int = Field(strict=True, ge=0)
+    expires_at: AwareDatetime
+    subject: dict[str, Any]
+    choices: tuple[Literal["accept", "decline", "cancel"], ...] = Field(max_length=3)
+    decision: Literal["accept", "decline", "cancel"] | None
+
+    @model_validator(mode="after")
+    def exclusive(self):
+        if self.decision is None:
+            if (
+                not self.choices
+                or len(set(self.choices)) != len(self.choices)
+                or self.subject.get("approval_kind") != "codex"
+                or self.subject.get("capability_call_id") is not None
+            ):
+                raise ValueError("Expected active native choices")
+        elif self.choices or self.subject:
+            raise ValueError("Receipts never carry a new approval")
+        return self
+
+
 class Answer(Strict):
-    """回答一个问题：tool_approval 给 decision；别的给选项或自己写的话。"""
+    """普通答复只处理选项、补充文字或作者确认的数据。"""
 
     question_id: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,128}$")
-    decision: Literal["approve", "deny"] | None = None
     option_id: str | None = Field(default=None, max_length=64)
     text: str | None = Field(default=None, min_length=1, max_length=4000)
     # 回答 data 问题：作者确认的这条用例的数据（几份都不要时 items 为空）
@@ -522,14 +567,13 @@ class Answer(Strict):
     @model_validator(mode="after")
     def _one_kind_of_answer(self) -> Answer:
         if self.data is not None:
-            if any(v is not None for v in (self.decision, self.option_id, self.text)):
+            if any(v is not None for v in (self.option_id, self.text)):
                 raise ValueError("a data answer carries only the data")
             if self.answered_by != "user":
                 raise ValueError("only the user confirms the data")
             return self
-        given = [v for v in (self.decision, self.option_id, self.text) if v is not None]
-        if len(given) != 1 and not (self.option_id and self.text):
-            raise ValueError("give a decision, an option, or text")
+        if not self.option_id and not self.text:
+            raise ValueError("give an option or text")
         return self
 
 

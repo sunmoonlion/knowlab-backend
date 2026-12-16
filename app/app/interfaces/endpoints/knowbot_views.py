@@ -383,6 +383,20 @@ def question_view(
         "proposal": q.proposal,
         "incubation_id": None if q.incubation_id is None else str(q.incubation_id),
     }
+    if admin and q.kind == "tool_approval":
+        view.update(
+            text="等待作者在原试跑中核对执行许可",
+            options=[],
+            allow_free_text=False,
+            key=None,
+            proposal=None,
+            route=None,
+            route_reason=None,
+            owner_subject=None,
+            last_error=None,
+            awaiting_delivery=False,
+        )
+        return view
     if admin:
         view |= {
             "route": q.route,

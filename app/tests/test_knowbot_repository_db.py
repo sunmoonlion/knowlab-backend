@@ -404,13 +404,13 @@ async def test_questions_are_stored_once_and_routes_respect_their_kind(db) -> No
         repo = SqlKnowlabRepository(session)
         found = await repo.list_questions(draft_id=draft.id, open_only=True)
         assert sorted(q.question_id for q in found) == [
-            "q-approve",
+            "4aa66046-1ca9-42f7-b409-6cc7dfce68a8",
             "q-judge",
             "q-scope",
         ]
         scope = next(q for q in found if q.key == "period")
         approve = next(q for q in found if q.kind == "tool_approval")
-        # 先归谁（审读第 2 条）：审批归我们，别的建出来就归用户
+        # 执行许可不可改派。
         assert approve.route is None and scope.route == "user"
         asks = KnowbotQuestionService(repo, RUNTIME)
         await asks.answer_as_user(OWNER, str(scope.id), AnswerIn(option_id="3y"))
@@ -446,12 +446,9 @@ async def test_questions_are_stored_once_and_routes_respect_their_kind(db) -> No
 async def test_tool_approvals_of_an_own_test_are_stored_and_the_author_answers(
     db,
 ) -> None:
-    """自助测里冒出的工具审批：库里 route 为空（约束不许它转给谁），作者本人在 web端批，
-    记成用户答的与答的时间（SDD 0046 第四节）。"""
-    from app.application.services.knowbot_questions import (
-        AnswerIn,
-        KnowbotQuestionService,
-    )
+    """工作台保存执行许可。普通问题表不再存第二份决定。"""
+    from app.application.services.knowbot_questions import KnowbotQuestionService
+    from app.domain.knowbots.test_run import AuthorPermissionDecision
 
     await _own_computer(db)
     async with db() as session:
@@ -486,12 +483,26 @@ async def test_tool_approvals_of_an_own_test_are_stored_and_the_author_answers(
         approve = next(q for q in found if q.kind == "tool_approval")
         assert approve.route is None
         asks = KnowbotQuestionService(repo, RUNTIME)
-        assert approve.id in {q.id for q, _, _ in await asks.user_queue(OWNER)}
-        await asks.answer_as_user(OWNER, str(approve.id), AnswerIn(decision="approve"))
+        [item] = await asks.trial_permissions(OWNER, str(request.id))
+        assert item["question_id"] == str(approve.id)
+        response = await asks.permission(
+            OWNER,
+            str(request.id),
+            str(approve.id),
+            AuthorPermissionDecision(
+                run_id=test.run_id,
+                interaction_id=approve.question_id,
+                approval_kind="codex",
+                case_id="c1",
+                target_state_version=6,
+                subject_digest="a" * 64,
+                decision="decline",
+            ),
+        )
+        assert response.decision == "decline"
     async with db() as session:
         stored = await SqlKnowlabRepository(session).get_question(approve.id)
-        assert stored and stored.answer == {"decision": "approve"}
-        assert stored.answered_by == "user" and stored.answered_at is not None
+        assert stored and stored.answer is None and stored.answered_by is None
 
 
 async def test_data_questions_and_test_sets_on_the_real_database(db) -> None:
@@ -598,7 +609,7 @@ async def test_the_route_migration_moves_rows_that_were_already_there(db) -> Non
             text("SELECT question_id, route, route_reason FROM knowbot_question")
         )
         assert {r[0]: (r[1], r[2]) for r in rows} == {
-            "q-approve": (None, None),
+            "4aa66046-1ca9-42f7-b409-6cc7dfce68a8": (None, None),
             "q-scope": ("operator", "迁移前运营直接答的"),
             "q-judge": ("user", None),
         }

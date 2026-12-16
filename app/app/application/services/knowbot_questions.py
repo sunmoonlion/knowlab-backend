@@ -1,22 +1,5 @@
-"""测试中待人决定的问题（SDD 0027 §3.4，有人值守）。
-
-运行方跑到要人决定的地方就停下，问题记在这里。谁来答（C-L1，审读第 2 条）：工具审批
-由我们的运营在管理端答；开步前的提问与要人判断的提问建出来就归用户本人，在 web端
-「审核」里答（SDD 0037）。运营认为某一条只是跑法问题，要写一句理由改派给自己才能答，
-答完记成「运营答的」，不算用户确认，不写回用例、不进规则出处；改派后还能转回用户。
-
-先记下答案（同一个事务里，用户答的开步前提问同时记进这个创意答过的开步前提问，之后
-各版重测不再问），再交给运行方；交不到的记下错误，下次刷新时补送。运行方按问题 id 幂等，
-补送安全。只有那次测试还在跑的问题才列、才能答。
-
-自助测试的问题都归作者本人（连工具审批），运营看不到、答不了、改派不了，按编号来也是 404
-（SDD 0046 第四节）。工具审批的 route 在库里照旧为空（不许转给谁），自助测的由作者本人在
-web端批准或拒绝，记成「用户答的」与答的时间（只有这个名称的主人答得了）。
-
-孵化的缺口（kind gap，专家孵化方案第 8.4 节）也在这里答：建出来就归作者本人，和测试中的
-问题一起进审核栏；可以答「按提议」（选项 proposal）、选一项或自己写。缺口不挂测试，答了
-只记下（下一轮由作者点「让 AI 改…」带去），不送运行方。运营看不到、答不了，按编号来也是
-404。
+"""代测人员只能看执行许可的等待进度，作者回原试跑决定。
+普通澄清仍按当前归属办理。原生许可不走普通答案的保存、转交和补发。
 """
 
 from __future__ import annotations
@@ -44,12 +27,18 @@ from app.application.ports.knowbots import (
 )
 from app.domain.knowbots.drafts import ask_before_source, case_question_digest
 from app.domain.knowbots.lifecycle import ACTIVE_TESTS
-from app.domain.knowbots.test_run import CONTRACT, Answer, AnswersV1
+from app.domain.knowbots.test_run import (
+    CONTRACT,
+    Answer,
+    AnswersV1,
+    AuthorPermissionDecision,
+    TrialPermission,
+    TrialPermissionDecision,
+)
 
 
 @dataclass(frozen=True)
 class AnswerIn:
-    decision: str | None = None
     option_id: str | None = None
     text: str | None = None
 
@@ -73,23 +62,9 @@ def _platform(test: TestRecord, draft: DraftRecord) -> bool:
     return test.mode == "platform" and draft.mode == "platform"
 
 
-def _mine(question: QuestionRecord, test: TestRecord, draft: DraftRecord) -> bool:
-    """作者本人答的：转给他的；自助测的工具审批（运营看不到，只能他批）。"""
-    if question.kind == "tool_approval":
-        return test.mode not in ("platform", "rerun")
-    return question.route == "user"
-
-
 def _check(question: QuestionRecord, given: AnswerIn) -> dict[str, Any]:
-    """答案要和问题对得上：审批给决定；别的给选项（得是给出的选项）或自己写的话。"""
     if question.kind == "tool_approval":
-        if given.decision not in ("approve", "deny") or given.option_id or given.text:
-            raise BadRequestError(
-                "An approval takes approve or deny", code="answer_invalid"
-            )
-        return {"decision": given.decision}
-    if given.decision is not None:
-        raise BadRequestError("Only approvals take a decision", code="answer_invalid")
+        raise _conflict("Approval requires the original permission", "question_kind")
     answer: dict[str, Any] = {}
     allowed = {o.get("id") for o in question.options}
     if question.kind == "gap" and question.proposal:
@@ -174,6 +149,8 @@ class KnowbotQuestionService:
             if test is None:
                 continue
             q, draft, request = await self._with_context(question)
+            if q.kind == "tool_approval" and not self._waiting_for(test, q):
+                continue
             if operator and (
                 test.mode not in ("platform", "rerun")
                 or not await self._shown_to_operator(draft)
@@ -253,16 +230,111 @@ class KnowbotQuestionService:
         return await self._answer(question_id, given, by="operator", owner=None)
 
     # ---------- 用户（网页端） ----------
+    @staticmethod
+    def _waiting_for(test: TestRecord, item: QuestionRecord) -> bool:
+        return test.status in ACTIVE_TESTS and any(
+            row.get("question_id") == item.question_id and row.get("kind") == item.kind
+            for row in (test.report or {}).get("questions", [])
+        )
+
+    async def trial_permissions(
+        self, owner: str, request_id: str
+    ) -> list[dict[str, str | bool | None]]:
+        """Retain a lookup for a previous decision without reading the command."""
+        request = await self.repo.get_request(_parse(request_id))
+        if not request or request.owner_subject != owner:
+            raise NotFoundError("No such request", code="request_not_found")
+        tests = {
+            r.run_id: r for r in await self.repo.list_tests(request_ids=[request.id])
+        }
+        items: list[dict[str, str | bool | None]] = []
+        for draft in await self.repo.list_drafts(request_id=request.id):
+            entrusted = None
+            for item in await self.repo.list_questions(draft_id=draft.id):
+                if item.kind != "tool_approval":
+                    continue
+                test = tests.get(item.run_id)
+                if test is None or test.draft_id != draft.id:
+                    continue
+                pending = self._waiting_for(test, item)
+                if pending and test.mode in ("platform", "rerun"):
+                    if entrusted is None:
+                        entrusted = await self._shown_to_operator(draft)
+                    pending = entrusted
+                items.append(
+                    dict(
+                        question_id=str(item.id),
+                        case_id=item.case_id,
+                        step_id=item.step_id,
+                        run_id=item.run_id,
+                        pending=pending,
+                    )
+                )
+        return items
+
+    async def permission(
+        self,
+        owner: str,
+        request_id: str,
+        question_id: str,
+        action: AuthorPermissionDecision | None = None,
+    ) -> TrialPermission:
+        item = await self.repo.get_question(_parse(question_id))
+        if not item or item.kind != "tool_approval":
+            raise NotFoundError("No such permission", code="question_not_found")
+        _, draft, request = await self._with_context(item)
+        if request.id != _parse(request_id) or request.owner_subject != owner:
+            raise NotFoundError("No such permission", code="question_not_found")
+        test = await self.repo.find_test_by_run(item.run_id)
+        if not test or test.draft_id != draft.id or test.request_id != request.id:
+            raise NotFoundError("No such permission", code="question_not_found")
+        live = self._waiting_for(test, item) and (
+            test.mode not in ("platform", "rerun")
+            or await self._shown_to_operator(draft)
+        )
+        given = None
+        if action is not None:
+            if (
+                not live
+                or action.case_id != item.case_id
+                or action.run_id != item.run_id
+                or str(action.interaction_id) != item.question_id
+            ):
+                raise _conflict("Trial permission is not current", "question_stale")
+            given = TrialPermissionDecision(
+                owner_subject=owner,
+                **action.model_dump(exclude={"run_id", "interaction_id"}),
+            )
+        value = await self.runtimes.permission(
+            request.runtime, item.run_id, item.question_id, owner, given
+        )
+        if (
+            value.case_id != item.case_id
+            or value.run_id != item.run_id
+            or str(value.interaction_id) != item.question_id
+            or (value.decision is None and not live)
+            or (
+                given is not None
+                and (
+                    value.decision != given.decision
+                    or value.target_state_version != given.target_state_version
+                    or value.subject_digest != given.subject_digest
+                )
+            )
+        ):
+            raise _conflict("Verify the original permission", "question_stale")
+        return value
+
     async def user_queue(
         self, owner_subject: str
     ) -> list[tuple[QuestionRecord, DraftRecord | None, RequestRecord]]:
-        """转给我的问题、我自助测试里的工具审批，和我的孵化缺口（不挂准专家）。"""
+        """转给我的普通问题和孵化缺口。"""
         found: list[tuple[QuestionRecord, DraftRecord | None, RequestRecord]] = [
             (q, draft, request)
             for q, draft, request, test in await self._open_questions(
                 owner_subject=owner_subject
             )
-            if request.owner_subject == owner_subject and _mine(q, test, draft)
+            if request.owner_subject == owner_subject and q.route == "user"
         ]
         requests = {
             r.id: r for r in await self.repo.list_requests_for_owner(owner_subject)
@@ -361,12 +433,12 @@ class KnowbotQuestionService:
             question = await self._open(question_id)
             _, draft, request = await self._with_context(question)
             if by == "user":
-                # 只答自己的、转给自己的（自助测的工具审批也算）；别人的和不存在一样
+                # 只答本人可办理的普通问题。
                 test = await self.repo.find_test_by_run(question.run_id)
                 if (
                     request.owner_subject != owner
                     or test is None
-                    or not _mine(question, test, draft)
+                    or question.route != "user"
                 ):
                     raise NotFoundError("No such question", code="question_not_found")
             else:
@@ -433,7 +505,11 @@ class KnowbotQuestionService:
         self, run_id: str, request: RequestRecord, ids: list[uuid.UUID]
     ) -> None:
         questions = [q for q in [await self.repo.get_question(i) for i in ids] if q]
-        ready = [q for q in questions if q.answer is not None and q.sent_at is None]
+        ready = [
+            q
+            for q in questions
+            if q.kind != "tool_approval" and q.answer is not None and q.sent_at is None
+        ]
         if not ready:
             return
         body = AnswersV1(

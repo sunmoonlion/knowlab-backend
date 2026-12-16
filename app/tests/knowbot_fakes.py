@@ -1193,6 +1193,32 @@ def own_computer(repo: MemoryKnowlab, owner: str = OWNER) -> None:
 
 
 class FakeRuntime:
+    async def permission(self, runtime, run_id, iid, owner, decision=None):
+        from app.domain.knowbots.test_run import TrialPermission
+
+        if not hasattr(self, "permission_answers"):
+            self.permission_answers = {}
+        if decision is not None:
+            assert decision.owner_subject == owner
+            self.permission_answers[run_id, iid] = decision.decision
+        selected = self.permission_answers.get((run_id, iid))
+        return TrialPermission.model_validate(
+            dict(
+                run_id=run_id,
+                case_id="c1",
+                interaction_id=iid,
+                approval_kind="codex",
+                subject_digest="a" * 64,
+                target_state_version=6,
+                expires_at="2099-01-01T00:00:00Z",
+                decision=selected,
+                subject={}
+                if selected
+                else {"approval_kind": "codex", "command": "python calc.py"},
+                choices=[] if selected else ["decline", "cancel"],
+            )
+        )
+
     """按 run_id 记下请求；start 回 accepted，结果由测试塞进 results。"""
 
     def __init__(self, names: frozenset[str] = frozenset({"knowbench"})) -> None:
@@ -1702,11 +1728,12 @@ def waiting(run_id: str) -> RunResultV1:
             "waited_seconds": 600,
             "questions": [
                 {
-                    "question_id": "q-approve",
+                    "question_id": "4aa66046-1ca9-42f7-b409-6cc7dfce68a8",
                     "case_id": "c1",
                     "step_id": "s1",
                     "kind": "tool_approval",
-                    "text": "执行命令 python calc.py？",
+                    "text": "等待作者在原试跑中核对执行许可",
+                    "allow_free_text": False,
                     "asked_at": asked,
                 },
                 {

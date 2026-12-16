@@ -12,7 +12,7 @@ from app.application.errors.exceptions import (
     BadRequestError,
     ServiceUnavailableError,
 )
-from app.domain.knowbots.test_run import CONTRACT, RunRequestV1
+from app.domain.knowbots.test_run import CONTRACT, RunRequestV1, TrialPermissionDecision
 from app.infrastructure.external.knowbot_clients import (
     KnowbenchIncubationClient,
     KnowmartDeliveryClient,
@@ -483,3 +483,54 @@ async def test_author_runtime_inventory_requires_matching_structural_evidence(
     body["patterns"]["independent_review"] = False
     with pytest.raises(BadGatewayError):
         await clients.planning_capabilities("knowbench")
+
+
+@pytest.mark.asyncio
+async def test_native_permission_uses_separate_author_route_and_checks_identity():
+    calls = []
+    iid = "4aa66046-1ca9-42f7-b409-6cc7dfce68a8"
+    run = "knowlab-run-0001"
+    owner = "author:one"
+    binding = dict(
+        case_id="c1",
+        target_state_version=2,
+        approval_kind="codex",
+        subject_digest="a" * 64,
+    )
+    given = TrialPermissionDecision.model_validate(
+        dict(**binding, decision="cancel", owner_subject=owner)
+    )
+
+    def handler(req):
+        assert req.url.path.endswith(f"/test-runs/{run}/permissions/{iid}")
+        calls.append(req.method)
+        if req.method == "GET":
+            assert req.url.params["owner_subject"] == owner
+        else:
+            assert json.loads(req.content) == given.model_dump()
+        decided = len(calls) > 1
+        return httpx.Response(
+            200,
+            json=dict(
+                **binding,
+                run_id=run if len(calls) < 4 else "other-run",
+                interaction_id=iid,
+                expires_at="2099-01-01T00:00:00Z",
+                choices=[] if decided else ["cancel"],
+                decision="cancel" if decided else None,
+                subject={} if decided else {"approval_kind": "codex"},
+            ),
+        )
+
+    clients = RuntimeTestClients(
+        KNOWBENCH, oidc_client=FakeOidc(), transport=httpx.MockTransport(handler)
+    )
+    assert (await clients.permission("knowbench", run, iid, owner)).choices == (
+        "cancel",
+    )
+    receipt = await clients.permission("knowbench", run, iid, owner, given)
+    assert receipt.decision == "cancel"
+    assert await clients.permission("knowbench", run, iid, owner) == receipt
+    with pytest.raises(BadGatewayError):
+        await clients.permission("knowbench", run, iid, owner)
+    assert calls == ["GET", "POST", "GET", "GET"]

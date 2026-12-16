@@ -380,6 +380,7 @@ class KnowbotCreationService:
                         HandoffSeedIn,
                         MethodDraftService,
                     )
+                    from app.domain.knowbots.formal_method import MethodDraftV2
                     from app.domain.knowbots.formal_method_admission import (
                         FormalMethodSource,
                     )
@@ -387,8 +388,6 @@ class KnowbotCreationService:
                     contract = body.draft_contract
                     provenance = source.provenance if source else {}
                     if source:
-                        from app.domain.knowbots.formal_method import MethodDraftV2
-
                         contract = provenance.get("studio_draft")
                         if contract is None:
                             raise BadRequestError(
@@ -407,7 +406,9 @@ class KnowbotCreationService:
                     seed = HandoffSeedIn(
                         title=title,
                         goal=body.gap,
-                        draft_contract=contract,
+                        draft_contract=MethodDraftV2.model_validate(contract)
+                        if contract is not None
+                        else None,
                         htn_state={"tree": body.htn_tree}
                         if body.htn_tree is not None
                         else None,
@@ -1169,9 +1170,7 @@ class KnowbotCreationService:
                     test.draft_id,
                     result.run_id,
                     [
-                        # 自助测的问题都归作者本人，运营看不到（SDD 0046 第四节）。工具
-                        # 审批的 route 照旧为空（库里的约束不许它转给谁）：自助测的由
-                        # 作者本人答，看的是测试的模式（knowbot_questions）
+                        # 执行许可仅保留进度，作者回原试跑处理。
                         q.model_dump(mode="json") | {"route": first_route(q.kind)}
                         for q in result.questions
                     ],

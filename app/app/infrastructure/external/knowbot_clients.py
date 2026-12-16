@@ -30,6 +30,8 @@ from app.domain.knowbots.test_run import (
     AnyRunRequest,
     CaseOutputsV1,
     RunResultV1,
+    TrialPermission,
+    TrialPermissionDecision,
 )
 from app.infrastructure.external.service_client import ServiceClient, service_relation
 
@@ -132,6 +134,35 @@ class RuntimeTestClients:
             "POST", f"{TEST_RUNS}/{quote(run_id, safe='')}/cancel"
         )
         return _result(body)
+
+    async def permission(
+        self,
+        runtime: str,
+        run_id: str,
+        iid: str,
+        owner: str,
+        decision: TrialPermissionDecision | None = None,
+    ) -> TrialPermission:
+        path = f"{TEST_RUNS}/{quote(run_id, safe='')}/permissions/{quote(iid, safe='')}"
+        if decision is None:
+            _, body = await self._client(runtime).request(
+                "GET", path + "?" + urlencode({"owner_subject": owner})
+            )
+        else:
+            _, body = await self._client(runtime).request(
+                "POST", path, json=decision.model_dump(mode="json")
+            )
+        try:
+            result = TrialPermission.model_validate(body)
+        except ValueError as exc:
+            raise BadGatewayError(
+                "Invalid permission", code="permission_invalid"
+            ) from exc
+        if result.run_id != run_id or str(result.interaction_id) != iid:
+            raise BadGatewayError(
+                "Permission belongs to another request", code="run_mismatch"
+            )
+        return result
 
     async def answer(
         self, runtime: str, run_id: str, answers: AnswersV1

@@ -472,7 +472,9 @@ async def test_questions_through_the_api(wired) -> None:
         ).json()["questions"]
         ids = {q["kind"]: q["question_id"] for q in listed}
         assert set(ids) == {"tool_approval", "ask_before", "question"}
-        # 审批归我们；判断与开步前的提问建出来就归用户（审读第 2 条）
+        progress = next(item for item in listed if item["kind"] == "tool_approval")
+        assert not progress["options"] and progress["owner_subject"] is None
+        assert not progress["allow_free_text"] and "subject" not in progress
         assert {q["kind"]: q["route"] for q in listed} == {
             "tool_approval": None,
             "ask_before": "user",
@@ -493,11 +495,72 @@ async def test_questions_through_the_api(wired) -> None:
             json={"decision": "approve"},
             headers=ADMIN,
         )
-        assert approve.status_code == 200 and approve.json()["sent"] is True
+        assert approve.status_code == 422
+        assert (
+            await c.post(
+                f"{base}/{ids['tool_approval']}/answer",
+                json={"text": "yes"},
+                headers=ADMIN,
+            )
+        ).status_code == 409
         refused = await c.post(
             f"{base}/{ids['question']}/answer", json={"text": "我替他答"}, headers=ADMIN
         )
         assert refused.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_trial_permission_belongs_to_the_author_not_the_assigned_operator(wired):
+    svc, _, runtime, _ = wired
+    request, _, test = await _testing(svc)
+    runtime.results[test.run_id] = waiting(test.run_id)
+    await svc.refresh(str(test.id))
+    url = f"/api/web/v1/knowbot-requests/{request.id}/trial-permissions"
+    async with client() as c:
+        c.cookies.set(ADMIN_SID, "testing")
+        await claim(c, "tests")
+        assert (await c.get(url)).status_code == 401
+        c.cookies.set(WEB_SID, "member")
+        listed = await c.get(url)
+        assert (
+            listed.status_code == 200 and listed.headers["cache-control"] == "no-store"
+        )
+        [item] = listed.json()["items"]
+        assert "subject" not in item
+        address = url + "/" + item["question_id"]
+        current = (await c.get(address)).json()
+        assert current["choices"] == ["decline", "cancel"]
+        command = {
+            k: current[k]
+            for k in (
+                "approval_kind",
+                "subject_digest",
+                "case_id",
+                "target_state_version",
+                "interaction_id",
+                "run_id",
+            )
+        }
+        command["decision"] = "decline"
+        assert (await c.post(address, json=command)).status_code == 403
+        for change in (
+            {"owner_subject": OWNER},
+            {"approval_kind": "business"},
+            {"decision": "approve"},
+        ):
+            assert (
+                await c.post(address, json=command | change, headers=WEB)
+            ).status_code == 422
+        assert (
+            await c.post(
+                address, json=command | {"interaction_id": str(uuid4())}, headers=WEB
+            )
+        ).status_code == 409
+        receipt = await c.post(address, json=command, headers=WEB)
+        assert receipt.status_code == 200 and receipt.json()["decision"] == "decline"
+        assert receipt.json()["choices"] == [] and not receipt.json()["subject"]
+        assert (await c.get(address)).json() == receipt.json()
+        assert not runtime.answers
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,8 @@ from app.domain.knowbots.test_run import (
     AnyRunRequest,
     CaseOutputsV1,
     RunResultV1,
+    TrialPermission,
+    TrialPermissionDecision,
 )
 from app.domain.security import Principal
 
@@ -977,6 +979,15 @@ class RuntimeTestClient(Protocol):
     ) -> CaseOutputsV1 | None:
         """一条用例的产出（SDD 0037）；运行方没有回 None。"""
         ...
+
+    async def permission(
+        self,
+        runtime: str,
+        run_id: str,
+        iid: str,
+        owner: str,
+        decision: TrialPermissionDecision | None = None,
+    ) -> TrialPermission: ...
 
     async def answer(
         self, runtime: str, run_id: str, answers: AnswersV1

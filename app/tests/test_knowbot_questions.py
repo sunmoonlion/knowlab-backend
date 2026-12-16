@@ -22,7 +22,12 @@ from app.application.services.knowbot_service import (
     cases_for_test,
 )
 from app.domain.knowbots.drafts import ask_before_source, case_question_digest
-from app.domain.knowbots.test_run import CONTRACT, Answer, RunResultV1
+from app.domain.knowbots.test_run import (
+    CONTRACT,
+    Answer,
+    AuthorPermissionDecision,
+    RunResultV1,
+)
 from tests.knowbot_fakes import (
     COMPUTER,
     COMPUTER_ROOT,
@@ -64,46 +69,69 @@ async def testing():
 
 async def test_waiting_questions_are_recorded_once(testing) -> None:
     svc, asks, repo, _, _, draft, run, by_key = testing
-    assert set(by_key) == {"q-approve", "q-scope", "q-judge"}
+    assert set(by_key) == {"4aa66046-1ca9-42f7-b409-6cc7dfce68a8", "q-scope", "q-judge"}
     assert repo.drafts[draft.id].status == "testing"
     assert repo.tests[run.id].status == "waiting"
     await svc.refresh(str(run.id))
     assert len(repo.questions) == 3
     assert len(await asks.operator_queue()) == 3
-    # 先归谁（C-L1，审读第 2 条）：审批归我们，判断与开步前的提问归用户
+    # 执行许可不进入问题转派流程。
     assert {k: q.route for k, q in by_key.items()} == {
-        "q-approve": None,
+        "4aa66046-1ca9-42f7-b409-6cc7dfce68a8": None,
         "q-scope": "user",
         "q-judge": "user",
     }
 
 
-async def test_we_answer_approvals_and_the_answer_reaches_the_runtime(testing) -> None:
-    _, asks, _, runtime, _, _, run, by_key = testing
-    with pytest.raises(BadRequestError):
-        await asks.answer_as_operator(str(by_key["q-approve"].id), AnswerIn(text="好"))
-    done = await asks.answer_as_operator(
-        str(by_key["q-approve"].id), AnswerIn(decision="approve")
+def decline(run):
+    return AuthorPermissionDecision(
+        run_id=run.run_id,
+        interaction_id="4aa66046-1ca9-42f7-b409-6cc7dfce68a8",
+        approval_kind="codex",
+        case_id="c1",
+        target_state_version=6,
+        subject_digest="a" * 64,
+        decision="decline",
     )
-    assert done.sent_at is not None and done.answered_by == "operator"
-    [(run_id, body)] = runtime.answers
-    assert run_id == run.run_id
-    assert body.answers[0].question_id == "q-approve"
-    assert body.answers[0].decision == "approve"
+
+
+async def test_platform_test_never_delegates_the_author_permission(testing) -> None:
+    _, asks, repo, runtime, _, draft, run, by_key = testing
+    local = str(by_key["4aa66046-1ca9-42f7-b409-6cc7dfce68a8"].id)
+    req = str(draft.request_id)
     with pytest.raises(ConcurrencyConflictError):
-        await asks.answer_as_operator(
-            str(by_key["q-approve"].id), AnswerIn(decision="deny")
+        await asks.answer_as_operator(local, AnswerIn(text="yes"))
+    with pytest.raises(NotFoundError):
+        await asks.answer_as_user(OWNER, local, AnswerIn(text="yes"))
+    with pytest.raises(NotFoundError):
+        await asks.permission("operator", req, local, decline(run))
+    [item] = await asks.trial_permissions(OWNER, req)
+    assert item["question_id"] == local and item["run_id"] == run.run_id
+    assert "subject" not in item
+    prompt = await asks.permission(OWNER, req, local)
+    assert prompt.subject["command"] == "python calc.py"
+    assert prompt.choices == ("decline", "cancel")
+    with pytest.raises(ConcurrencyConflictError):
+        await asks.permission(
+            OWNER,
+            req,
+            local,
+            decline(run).model_copy(update={"run_id": "another-trial"}),
         )
+    receipt = await asks.permission(OWNER, req, local, decline(run))
+    assert receipt.decision == "decline" and not receipt.subject
+    await repo.update_test(run.id, status="cancelled", report={"questions": []})
+    [history] = await asks.trial_permissions(OWNER, req)
+    assert not history["pending"] and history["question_id"] == local
+    assert await asks.permission(OWNER, req, local) == receipt
+    with pytest.raises(ConcurrencyConflictError):
+        await asks.permission(OWNER, req, local, decline(run))
+    assert not runtime.answers
 
 
 async def test_the_author_approves_tools_in_his_own_test(testing) -> None:
-    """自助测的工具审批（SDD 0046 第四节）：route 照旧为空（库里的约束），只有这个名称的
-    主人在 web端批准或拒绝，记成用户答的与答的时间；运营看不到、答不了；平台测的照旧
-    归运营，作者答不了。"""
-    svc, asks, repo, runtime, clock, _, _, by_key = testing
-    platform = str(by_key["q-approve"].id)
-    with pytest.raises(NotFoundError):
-        await asks.answer_as_user(OWNER, platform, AnswerIn(decision="approve"))
+    svc, asks, repo, runtime, _, _, _, by_key = testing
+    platform = str(by_key["4aa66046-1ca9-42f7-b409-6cc7dfce68a8"].id)
     other = await accepted_request(svc)  # 另一个名称：平台测试还在跑那一个
     mine = await repo.create_draft(
         request_id=other.id,
@@ -130,34 +158,25 @@ async def test_the_author_approves_tools_in_his_own_test(testing) -> None:
         if q.run_id == test.run_id and q.kind == "tool_approval"
     )
     assert approval.route is None
-    assert approval.id in {q.id for q, _, _ in await asks.user_queue(OWNER)}
-    assert platform not in {str(q.id) for q, _, _ in await asks.user_queue(OWNER)}
     assert approval.id not in {q.id for q, _, _ in await asks.operator_queue()}
     with pytest.raises(NotFoundError):
-        await asks.answer_as_operator(str(approval.id), AnswerIn(decision="approve"))
+        await asks.answer_as_operator(str(approval.id), AnswerIn(text="yes"))
     with pytest.raises(NotFoundError):
-        await asks.answer_as_user(
-            "someone-else", str(approval.id), AnswerIn(decision="approve")
+        await asks.permission(OWNER, str(other.id), platform)
+    with pytest.raises(NotFoundError):
+        await asks.permission(
+            "someone-else", str(other.id), str(approval.id), decline(test)
         )
-    with pytest.raises(BadRequestError):
-        await asks.answer_as_user(OWNER, str(approval.id), AnswerIn(text="好"))
-    done = await asks.answer_as_user(OWNER, str(approval.id), AnswerIn(decision="deny"))
-    assert (done.answer, done.answered_by, done.answered_at) == (
-        {"decision": "deny"},
-        "user",
-        clock.at,
-    )
-    assert done.sent_at is not None
-    run_id, body = runtime.answers[-1]
-    assert run_id == test.run_id
-    assert (body.answers[0].decision, body.answers[0].answered_by) == ("deny", "user")
+    done = await asks.permission(OWNER, str(other.id), str(approval.id), decline(test))
+    assert done.decision == "decline" and done.run_id == test.run_id
+    assert not runtime.answers
 
 
 async def test_knowbench_judgements_go_to_the_user_only(testing) -> None:
     _, asks, _, runtime, _, _, _, by_key = testing
     judge = str(by_key["q-judge"].id)
     with pytest.raises(ConcurrencyConflictError) as raised:
-        await asks.to_user(str(by_key["q-approve"].id))
+        await asks.to_user(str(by_key["4aa66046-1ca9-42f7-b409-6cc7dfce68a8"].id))
     assert raised.value.code == "question_kind"
     with pytest.raises(ConcurrencyConflictError) as raised:
         await asks.to_user(judge)
@@ -216,7 +235,7 @@ async def test_we_answer_a_judgement_only_after_taking_it_with_a_reason(
             await asks.take(scope, reason)
         assert bad.value.code == "reason_required"
     with pytest.raises(ConcurrencyConflictError) as raised:
-        await asks.take(str(by_key["q-approve"].id), "审批")
+        await asks.take(str(by_key["4aa66046-1ca9-42f7-b409-6cc7dfce68a8"].id), "审批")
     assert raised.value.code == "question_kind"
     await asks.take(scope, "只是问取几年的数，按用例写的三年")
     taken = repo.questions[by_key["q-scope"].id]
@@ -247,8 +266,8 @@ async def test_a_taken_question_can_go_back_to_the_user(testing) -> None:
 async def test_unsent_answers_are_resent_on_refresh(testing) -> None:
     svc, asks, repo, runtime, _, _, run, by_key = testing
     runtime.fail_answer = True
-    kept = await asks.answer_as_operator(
-        str(by_key["q-approve"].id), AnswerIn(decision="deny")
+    kept = await asks.answer_as_user(
+        OWNER, str(by_key["q-scope"].id), AnswerIn(option_id="3y")
     )
     assert (
         kept.sent_at is None and kept.last_error == "send failed: knowbench_unavailable"
@@ -258,7 +277,7 @@ async def test_unsent_answers_are_resent_on_refresh(testing) -> None:
     await svc.refresh(str(run.id))
     assert repo.questions[kept.id].sent_at is not None
     assert kept.id not in {q.id for q, _, _ in await asks.operator_queue()}
-    assert runtime.answers[-1][1].answers[0].decision == "deny"
+    assert runtime.answers[-1][1].answers[0].option_id == "3y"
 
 
 async def test_questions_of_an_ended_test_are_gone_and_refused(testing) -> None:
@@ -272,7 +291,7 @@ async def test_questions_of_an_ended_test_are_gone_and_refused(testing) -> None:
     await svc.reset_stuck(str(run.id))
     with pytest.raises(ConcurrencyConflictError) as raised:
         await asks.answer_as_operator(
-            str(by_key["q-approve"].id), AnswerIn(decision="approve")
+            str(by_key["4aa66046-1ca9-42f7-b409-6cc7dfce68a8"].id), AnswerIn(text="yes")
         )
     assert raised.value.code == "question_stale"
     assert await asks.operator_queue() == [] and await asks.user_queue(OWNER) == []
