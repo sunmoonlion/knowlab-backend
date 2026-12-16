@@ -2,10 +2,13 @@
 
 import hashlib
 import json
+from pathlib import Path
 
+import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
+from app.domain.knowbots.schema import FORMAL_METHOD, write
 from scripts.export_formal_method import WEB_MODELS, generate_web
 
 
@@ -40,3 +43,16 @@ def test_web_bundle_is_data_only_and_every_hash_matches(tmp_path):
             Draft202012Validator(
                 json.loads(texts[sample["schema"] + ".schema.json"])
             ).validate(sample["value"])
+
+
+def test_formal_contract_matches_its_published_schemas(tmp_path):
+    contracts = Path(__file__).resolve().parents[3] / "contracts"
+    if not contracts.is_dir():
+        pytest.skip("parent contracts/ is not checked out")
+    published = contracts / FORMAL_METHOD / "v1"
+    write(tmp_path, FORMAL_METHOD)
+    assert {p.name for p in published.glob("*.json")} == {
+        p.name for p in tmp_path.glob("*.json")
+    }
+    for path in tmp_path.glob("*.json"):
+        assert (published / path.name).read_bytes() == path.read_bytes(), path.name
