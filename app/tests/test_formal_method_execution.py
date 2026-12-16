@@ -14,6 +14,7 @@ from app.application.errors.exceptions import (
 )
 from app.domain.knowbots.formal_method_admission import FreezeFormalMethod
 from app.domain.knowbots.formal_method_execution import (
+    DecideFormalExecution,
     ExecuteFormalMethod,
     FormalExecutionCase,
     FormalMethodExecutionRequest,
@@ -341,6 +342,100 @@ async def test_execute_freezes_suite_before_runtime_and_recovers_without_model_k
 
 
 @pytest.mark.asyncio
+async def test_only_author_can_answer_the_live_offered_business_request(monkeypatch):
+    _, runtime, service, mid, command = await prepared()
+    await service.execute(OWNER, str(mid), command)
+    result = runtime.executions[command.run_id]
+    call = str(uuid4())
+    identity = dict(
+        case_id="echo",
+        repetition=1,
+        approval_kind="business",
+        interaction_id=str(uuid4()),
+        target_state_version=3,
+        token="same-action",
+        subject_digest="d" * 64,
+    )
+    action = dict(
+        **identity,
+        call_id=call,
+        decisions=["decline"],
+        title="Fixture",
+        question="Proceed?",
+        subject={"approval_kind": "business", "capability_call_id": call},
+        expires_at="2099-01-01T00:00:00Z",
+    )
+    result.update(
+        status="waiting",
+        actions=[action],
+        cases=[
+            dict(
+                case_id="echo",
+                repetition=1,
+                call_id=call,
+                status="waiting",
+                outcome="pending",
+                task_id=str(uuid4()),
+                attempt_id=str(uuid4()),
+                rejection_code=None,
+                assertions=[],
+                detail="waiting",
+            )
+        ],
+    )
+    sent = []
+
+    async def decide(runtime_name, run_id, call_id, decision):
+        sent.append((run_id, call_id, decision))
+        result["actions"] = []
+        return result
+
+    monkeypatch.setattr(
+        runtime, "decide_formal_method_execution", decide, raising=False
+    )
+
+    async def reply(owner=OWNER, **override):
+        value = {
+            **identity,
+            "request_id": command.request_id,
+            "decision": "decline",
+            **override,
+        }
+        return await service.decide_execution(
+            owner,
+            str(mid),
+            str(command.run_id),
+            call,
+            DecideFormalExecution.model_validate(value),
+        )
+
+    with pytest.raises(NotFoundError):
+        await reply("other")
+    with pytest.raises(ValidationError):
+        await reply(approval_kind="codex")
+    for change in (
+        dict(decision="accept"),
+        dict(interaction_id=uuid4()),
+        dict(target_state_version=4),
+        dict(case_id="other"),
+        dict(token="other"),
+        dict(subject_digest="e" * 64),
+    ):
+        with pytest.raises(ConcurrencyConflictError):
+            await reply(**change)
+    action["expires_at"] = "2000-01-01T00:00:00Z"
+    with pytest.raises(ConcurrencyConflictError):
+        await reply()
+    assert sent == []
+    action["expires_at"] = "2099-01-01T00:00:00Z"
+    await reply()
+    with pytest.raises(ConcurrencyConflictError):
+        await reply()
+    assert len(sent) == 1
+    assert sent[0][2].owner_subject == OWNER and sent[0][2].decision == "decline"
+
+
+@pytest.mark.asyncio
 async def test_same_suite_version_cannot_silently_replace_expected_answers():
     _, runtime, service, mid, command = await prepared()
     await service.execute(OWNER, str(mid), command)
@@ -449,6 +544,9 @@ async def test_execution_outbound_paths_and_schema_aliases():
         str(command.run_id),
         str(uuid4()),
         FormalExecutionDecision(
+            approval_kind="business",
+            interaction_id=uuid4(),
+            target_state_version=1,
             owner_subject=OWNER,
             case_id="echo",
             repetition=1,

@@ -6,6 +6,7 @@ browser evidence IDs nor legacy expert test results confer formal admission.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -155,9 +156,7 @@ class FormalMethodService:
             "version": rec.version,
             "digest": rec.digest,
         }
-        review = await self.runtimes.formal_self_review(
-            request.runtime, owner, ref_doc
-        )
+        review = await self.runtimes.formal_self_review(request.runtime, owner, ref_doc)
         if (
             not isinstance(review, dict)
             or review.get("owner_subject") != owner
@@ -623,16 +622,11 @@ class FormalMethodService:
         )
         cid = parse_id(call_id, "call")
         action = next((a for a in current.actions if a.call_id == cid), None)
-        if action is not None and (
-            action.case_id,
-            action.repetition,
-            action.token,
-            action.subject_digest,
-        ) != (
-            command.case_id,
-            command.repetition,
-            command.token,
-            command.subject_digest,
+        if (
+            action is None
+            or action.expires_at <= datetime.now(UTC)
+            or command.decision not in action.decisions
+            or not action.same_request(command)
         ):
             raise ConcurrencyConflictError(
                 "Approval no longer matches this execution",
@@ -677,7 +671,9 @@ class FormalMethodService:
         rows = await self.runtimes.method_skill_center_incubation_methods(
             runtime, owner, limit=limit, offset=offset, declaration=declaration
         )
-        return [row for row in rows if not (isinstance(row, dict) and row.get("variant"))]
+        return [
+            row for row in rows if not (isinstance(row, dict) and row.get("variant"))
+        ]
 
     async def _registered(self, runtime: str, owner: str, reference: MethodRef) -> bool:
         raw = await self.runtimes.formal_method_registration(
@@ -827,7 +823,8 @@ class FormalMethodService:
                             )
                         if record.provenance.get("variant") is not None:
                             raise BadRequestError(
-                                "Derived invocation variants cannot be referenced as orchestration steps",
+                                "Derived invocation variants cannot be referenced "
+                                "as orchestration steps",
                                 code="formal_variant_step_forbidden",
                             )
                         child = admitted_definition(record, require_host=require_host)
