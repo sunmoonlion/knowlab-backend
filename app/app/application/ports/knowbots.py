@@ -213,6 +213,7 @@ class IncubationRecord:
     workdraft_revision: int = 0
     answer_ids: list[str] = field(default_factory=list)
     mode: str = "self"
+    platform_grant_id: uuid.UUID | None = None
     instruction: str | None = None
     step_id: str | None = None
     spent: str | None = None

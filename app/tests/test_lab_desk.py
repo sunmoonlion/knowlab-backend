@@ -11,6 +11,7 @@ from app.application.errors.exceptions import ConcurrencyConflictError
 from app.application.services.knowbot_platform import KnowbotPlatformService
 from app.domain.knowbots.drafts import KnowbotRequestIn
 from app.domain.knowbots.platform_grants import PlatformTestIn
+from tests.grant_support import revoke
 from tests.knowbot_fakes import (
     OWNER,
     accepted_request,
@@ -89,7 +90,7 @@ async def test_claim_recall_and_old_decision(wired):
         await claim(c, "acceptance")
         old = ADMIN | {"X-Lab-Assignment": body["operation_id"]}
         assert (await c.post(decide, headers=old, json=ALL_CLEAR)).status_code == 409
-        await KnowbotPlatformService(repo).take_back(OWNER, str(req.id))
+        await revoke(KnowbotPlatformService(repo), OWNER, str(req.id))
         assert (await c.get(detail)).status_code == 404
         assert (await c.get(board)).json()["items"] == []
         assert (await c.post(decide, headers=ADMIN, json=ALL_CLEAR)).status_code == 404
@@ -191,7 +192,7 @@ async def test_taking_back_incubation_keeps_independent_test(wired, status):
         before = await repo.get_test(test.id)
         assert before and before.budget_limit == "8.50"
 
-        await KnowbotPlatformService(repo).take_back(OWNER, str(req.id))
+        await revoke(KnowbotPlatformService(repo), OWNER, str(req.id))
 
         assert await repo.get_test(test.id) == before
         assert await repo.get_grant(grant.id) == grant
@@ -373,10 +374,10 @@ async def test_each_grant_has_its_own_counts_detail_and_revocation(
         await verify(set(owned))
         if withdraw_first == "test":
             assert test_grant is not None
-            await platform.withdraw_test(OWNER, str(test_grant.id))
+            await revoke(platform, OWNER, test_grant.request_id, "test")
         elif withdraw_first == "incubate":
             if test:
-                await platform.take_back(OWNER, str(req.id))
+                await revoke(platform, OWNER, str(req.id))
             else:
                 await platform.hand_back(str(req.id), "incubator")
         await verify(set(owned) - {withdraw_first})

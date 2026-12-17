@@ -21,6 +21,7 @@ from app.application.services.knowbot_service import KnowbotCreationService
 from app.application.services.knowbot_workdraft import KnowbotWorkdraftService
 from app.domain.knowbots.drafts import KnowbotRequestIn
 from app.domain.knowbots.lifecycle import RevisionIn
+from tests.grant_support import revoke
 from tests.knowbot_fakes import (
     OWNER,
     FakeIncubator,
@@ -166,7 +167,7 @@ async def test_take_back_voids_what_is_pending_and_operators_withdraw(world) -> 
     await props.withdraw(rid, str(first.id))
     with pytest.raises(ConcurrencyConflictError):
         await props.withdraw(rid, str(first.id))
-    await platform.take_back(OWNER, rid)
+    await revoke(platform, OWNER, rid)
     assert repo.proposals[first.id].state == "withdrawn"
     assert repo.proposals[second.id].state == "void"
     with pytest.raises(NotFoundError):  # 收回来了：运营看不到
@@ -294,7 +295,16 @@ async def test_revoke_while_platform_round_is_queued(world):
     await creation.accept(str(request.id), 1, all_clear(), "operator")
     job = await incubations.operator_start(str(request.id), action="draft")
     assert job.status == "queued"
-    await platform.take_back(OWNER, str(request.id))
+    await revoke(platform, OWNER, str(request.id))
     stopped = await repo.get_incubation(job.id)
-    assert stopped.status == "cancelled" and stopped.finished_at and stopped.error
+    assert stopped.status == "queued" and stopped.finished_at is None
+    assert not runner.cancelled and len(runner.started) == 1
+    assert stopped.platform_grant_id is not None
+    receipt = await platform.impact(OWNER, stopped.platform_grant_id)
+    assert receipt.status == "revoked" and receipt.runs[0].pending
+    runner.results[job.run_id] = runner._result(job.run_id, "failed")
+    await incubations.refresh_active()
+    receipt = await platform.impact(OWNER, stopped.platform_grant_id)
+    assert receipt.runs[0].status == "failed" and not receipt.runs[0].pending
+    assert len(runner.started) == 1
     assert all(g.status == "revoked" for g in await repo.list_grants([request.id]))

@@ -348,10 +348,11 @@ class KnowbotBoard:
                     "answer": None if proposal.state == "pending" else proposal.state,
                 }
             )
+        grant = live_incubation(life.grants, self.now())
         platform_rounds = {
             r.id
             for r in await self.repo.list_incubations(request_id=life.request.id)
-            if r.mode == "platform"
+            if grant and grant.status == "active" and r.platform_grant_id == grant.id
         }
         for gap in await self.repo.list_gaps(request_ids=[life.request.id]):
             if gap.incubation_id not in platform_rounds:

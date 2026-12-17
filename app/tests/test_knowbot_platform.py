@@ -23,6 +23,7 @@ from app.domain.knowbots.platform_grants import (
     PlatformIncubationIn,
     PlatformTestIn,
 )
+from tests.grant_support import revoke
 from tests.knowbot_fakes import (
     OWNER,
     FakeRuntime,
@@ -133,7 +134,7 @@ async def test_take_back_revokes_at_once_and_hides_everything(world) -> None:
     await svc.revise(OWNER, str(request.id), _revision())  # v2 等受理
     assert (await board.life(str(request.id), operator=True)).drafts == (draft,)
 
-    await platform.take_back(OWNER, str(request.id))
+    await revoke(platform, OWNER, str(request.id))
     [grant] = await repo.list_grants([request.id])
     assert (grant.status, grant.ended_by) == ("revoked", OWNER)
     assert repo.requests[request.id].incubation_mode == "self"
@@ -144,7 +145,7 @@ async def test_take_back_revokes_at_once_and_hides_everything(world) -> None:
         await svc.operator_draft(str(draft.id))
     # 不是自己的名称：与没有的一样
     with pytest.raises(NotFoundError):
-        await platform.take_back("someone-else", str(request.id))
+        await revoke(platform, "someone-else", str(request.id))
 
 
 async def test_switching_from_self_replaces_the_self_acceptance(world) -> None:
@@ -164,7 +165,7 @@ async def test_switching_from_self_replaces_the_self_acceptance(world) -> None:
     [grant] = await repo.list_grants([request.id])
     assert grant.status == "active"
     # 收回来再请：这一版正式受理过，授权直接生效
-    await platform.take_back(OWNER, str(request.id))
+    await revoke(platform, OWNER, str(request.id))
     again = await platform.ask_platform(OWNER, str(request.id), PLATFORM)
     assert again.status == "active"
 
@@ -200,7 +201,7 @@ async def test_a_self_draft_goes_to_the_platform_for_one_test(world) -> None:
     assert decided.status == "active"
     assert await svc.platform_budget(await svc.operator_draft(str(draft.id))) == "8.50"
     # 还没开测：作者可以收回，收回了运营就不能发起
-    await platform.withdraw_test(OWNER, str(grant.id))
+    await revoke(platform, OWNER, grant.request_id, "test")
     with pytest.raises(ConcurrencyConflictError) as raised:
         await svc.platform_budget(draft)
     assert raised.value.code == "not_authorised"
@@ -237,7 +238,7 @@ async def test_next_application_remembers_author_take_back():
     repo, clock = MemoryKnowlab(), Clock()
     creation = KnowbotCreationService(repo, FakeRuntime(), now=clock)
     request = await accepted_request(creation)
-    await KnowbotPlatformService(repo, now=clock).take_back(OWNER, str(request.id))
+    await revoke(KnowbotPlatformService(repo, now=clock), OWNER, str(request.id))
     assert (await repo.get_request(request.id)).incubation_mode == "self"
     assert await creation.default_mode(OWNER) == "self"
 
@@ -253,3 +254,34 @@ async def test_declined_revision_returns_to_author():
     [grant] = await repo.list_grants([request.id])
     state = (grant.status, (await repo.get_request(request.id)).incubation_mode)
     assert state == ("declined", "self")
+
+
+async def test_old_withdrawal_cannot_revoke_a_replacement_or_a_handover(world):
+    from app.domain.knowbots.platform_grants import GrantWithdrawal
+
+    svc, platform, _, repo, _ = world
+    request = await svc.submit(OWNER, KnowbotRequestIn.model_validate(request_body()))
+    [first] = await repo.list_grants([request.id])
+    before = await platform.impact(OWNER, first.id)
+    stale = GrantWithdrawal(confirm=True, revision=before.revision)
+    await svc.accept(str(request.id), 1, all_clear(), "operator")
+    with pytest.raises(ConcurrencyConflictError):
+        await platform.withdraw(OWNER, first.id, stale)
+    impact = await platform.impact(OWNER, first.id)
+    body = GrantWithdrawal(confirm=True, revision=impact.revision)
+    receipt = await platform.withdraw(OWNER, first.id, body)
+    assert receipt.status == "revoked" and receipt.ended_at
+    replacement = await platform.ask_platform(OWNER, str(request.id), PLATFORM)
+    assert (await platform.withdraw(OWNER, first.id, body)) == receipt
+    current = await platform.impact(OWNER, replacement.id)
+    assert current.status == "active" and current.can_withdraw
+    with pytest.raises(NotFoundError):
+        await platform.withdraw("someone-else", first.id, body)
+    await platform.hand_back(str(request.id), "operator")
+    with pytest.raises(ConcurrencyConflictError):
+        await platform.withdraw(
+            OWNER,
+            replacement.id,
+            GrantWithdrawal(confirm=True, revision=current.revision),
+        )
+    assert (await platform.impact(OWNER, replacement.id)).status == "ended"

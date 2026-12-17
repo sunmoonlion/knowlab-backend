@@ -192,3 +192,26 @@ async def test_operators_propose_and_publish_through_the_api(wired) -> None:  # 
         # 老的「贴清单」路由没了
         gone = await c.post(f"{req}/drafts", json={"manifest": {}}, headers=ADMIN)
         assert gone.status_code in (404, 405)
+
+
+@pytest.mark.asyncio
+async def test_grant_impact_and_csrf(wired):  # noqa: F811
+    from app.domain.knowbots.drafts import KnowbotRequestIn
+
+    svc, repo, *_ = wired
+    row = await svc.submit(OWNER, KnowbotRequestIn.model_validate(request_body()))
+    [grant] = await repo.list_grants([row.id])
+    path = f"/api/web/v1/authorizations/{grant.id}"
+    async with client() as c:
+        c.cookies.set(WEB_SID, "member")
+        check = await c.get(path)
+        assert check.status_code == 200 and "no-store" in check.headers["cache-control"]
+        assert check.json()["can_withdraw"] and "budget_limit" not in check.json()
+        body = {"revision": check.json()["revision"], "confirm": True}
+        assert (await c.post(path + "/withdraw", json=body)).status_code == 403
+        assert (
+            await c.post(path + "/withdraw", json={"confirm": True}, headers=WEB)
+        ).status_code == 422
+        receipt = await c.post(path + "/withdraw", json=body, headers=WEB)
+        assert receipt.status_code == 200 and receipt.json()["status"] == "revoked"
+        assert (await c.get(path)).json() == receipt.json()

@@ -66,3 +66,31 @@ class LightAcceptanceIn(Strict):
 
     accepted: bool
     reason: str = Field(default="", max_length=2000)
+
+
+class GrantWithdrawal(Strict):
+    revision: str = Field(pattern="^[a-f0-9]{64}$")
+    confirm: Literal[True]
+
+
+class GrantRun(Strict):
+    number: int
+    status: str
+    spent: str | None
+    pending: bool
+
+
+class GrantImpact(Strict):
+    grant_id: uuid.UUID
+    request_id: uuid.UUID
+    title: str
+    kind: GrantKind
+    draft_id: uuid.UUID | None
+    status: str
+    granted_at: datetime
+    expires_at: datetime | None
+    ended_at: datetime | None
+    runs: list[GrantRun]
+    proposals: int
+    can_withdraw: bool
+    revision: str

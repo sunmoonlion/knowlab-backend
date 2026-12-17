@@ -18,9 +18,11 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from hashlib import sha256
 
 from app.application.errors.exceptions import (
     ConcurrencyConflictError,
@@ -30,6 +32,9 @@ from app.application.ports.knowbots import GrantRecord, KnowlabRepository
 from app.application.services.knowbot_grants import live_incubation, self_acceptance
 from app.application.services.knowbot_service import parse_id
 from app.domain.knowbots.platform_grants import (
+    GrantImpact,
+    GrantRun,
+    GrantWithdrawal,
     LightAcceptanceIn,
     PlatformIncubationIn,
     PlatformTestIn,
@@ -104,34 +109,136 @@ class KnowbotPlatformService:
                 )
             return await self._grant(grant.id)
 
-    async def take_back(self, owner_subject: str, request_id: str) -> None:
-        """「我自己来」只收回代孵。代测和交付复跑各自按原委托核对结果。"""
-        rid = await self._mine(owner_subject, request_id)
-        now = self.now()
-        async with self.repo.transaction():
-            await self.repo.lock_request(rid)
-            for g in await self.repo.list_grants([rid]):
-                if g.kind == "incubate" and g.status in ("pending", "active"):
-                    await self.repo.update_grant(
-                        g.id, status="revoked", ended_by=owner_subject, ended_at=now
+    async def _owned_grant(
+        self, owner_subject: str, grant_id: uuid.UUID, *, lock: bool
+    ) -> GrantRecord:
+        grant = await self.repo.get_grant(grant_id)
+        if not grant or grant.granted_by != owner_subject:
+            raise NotFoundError()
+        if lock:
+            await self.repo.lock_request(grant.request_id)
+            grant = await self.repo.get_grant(grant_id, for_update=True)
+            if not grant or grant.granted_by != owner_subject:
+                raise NotFoundError()
+        return grant
+
+    async def impact(self, owner_subject: str, grant_id: uuid.UUID) -> GrantImpact:
+        grant = await self._owned_grant(owner_subject, grant_id, lock=False)
+        return await self._impact(grant, owner_subject, lock=False)
+
+    async def _impact(
+        self, grant: GrantRecord, owner: str, *, lock: bool
+    ) -> GrantImpact:
+        rid = grant.request_id
+        request = await self.repo.get_request(rid)
+        if not request or request.owner_subject != owner:
+            raise NotFoundError()
+        runs: list[GrantRun] = []
+        pending: list[str] = []
+        if grant.kind == "incubate":
+            for row in await self.repo.list_incubations(
+                request_id=rid, mode="platform"
+            ):
+                if row.platform_grant_id != grant.id:
+                    continue
+                if lock:
+                    current = await self.repo.get_incubation(row.id, for_update=True)
+                    if not current or current.platform_grant_id != grant.id:
+                        raise ConcurrencyConflictError()
+                    row = current
+                runs.append(
+                    GrantRun(
+                        number=row.round,
+                        status=row.status,
+                        spent=row.spent,
+                        pending=row.status in ("queued", "running", "waiting"),
                     )
-            for inc in await self.repo.list_incubations(request_id=rid):
-                if inc.mode == "platform" and inc.status in (
-                    "queued",
-                    "running",
-                    "waiting",
+                )
+            if grant.status in ("active", "pending"):
+                pending = sorted(
+                    str(p.id)
+                    for p in await self.repo.list_proposals(rid)
+                    if p.state == "pending"
+                )
+        elif grant.draft_id:
+            for test in await self.repo.list_tests(draft_id=grant.draft_id):
+                if (
+                    test.mode == "platform"
+                    and test.started_at >= grant.granted_at
+                    and (not grant.ended_at or test.started_at <= grant.ended_at)
                 ):
-                    await self.repo.update_incubation(
-                        inc.id,
-                        status="cancelled",
-                        finished_at=now,
-                        error="The author took back the request",
+                    runs.append(
+                        GrantRun(
+                            number=test.number,
+                            status=test.status,
+                            spent=None,
+                            pending=test.status in ("queued", "running", "waiting"),
+                        )
                     )
-            # 运营没被接受的提议作废（decisions 10-29）
-            for p in await self.repo.list_proposals(rid):
-                if p.state == "pending":
-                    await self.repo.update_proposal(p.id, state="void", decided_at=now)
-            await self._to_self(rid, now)
+        status = state(grant.status, grant.expires_at, self.now())
+        can_withdraw = status in ("active", "pending") and (
+            request.incubation_mode == "platform"
+            if grant.kind == "incubate"
+            else not runs
+        )
+        if grant.kind != "incubate" and grant.kind != "test":
+            raise NotFoundError()
+        impact = GrantImpact(
+            grant_id=grant.id,
+            request_id=rid,
+            title=request.title,
+            kind=grant.kind,
+            draft_id=grant.draft_id,
+            status=status,
+            granted_at=grant.granted_at,
+            expires_at=grant.expires_at,
+            ended_at=grant.ended_at,
+            runs=runs,
+            proposals=len(pending),
+            can_withdraw=can_withdraw,
+            revision="",
+        )
+        revision = sha256(
+            json.dumps(
+                [
+                    impact.model_dump(mode="json"),
+                    pending,
+                    request.latest_version,
+                    str(grant.budget_limit),
+                    str(grant.decided_at),
+                ],
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+        return impact.model_copy(update={"revision": revision})
+
+    async def withdraw(
+        self, owner: str, grant_id: uuid.UUID, body: GrantWithdrawal
+    ) -> GrantImpact:
+        """Lock the original application and mandate, then recompute the preview."""
+        async with self.repo.transaction():
+            grant = await self._owned_grant(owner, grant_id, lock=True)
+            preview = await self._impact(grant, owner, lock=True)
+            if preview.status == "revoked" and grant.ended_by == owner:
+                return preview
+            if not preview.can_withdraw or preview.revision != body.revision:
+                raise _conflict("Check current authorization", "grant_changed")
+            now = self.now()
+            if state(grant.status, grant.expires_at, now) != preview.status:
+                raise _conflict("Check current authorization", "grant_changed")
+            await self.repo.update_grant(
+                grant.id, status="revoked", ended_by=owner, ended_at=now
+            )
+            if grant.kind == "incubate":
+                # Dispatched work remains in reconciliation. A withdrawal cannot
+                # prove that a running job was cancelled or that no cost was incurred.
+                for proposal in await self.repo.list_proposals(grant.request_id):
+                    if proposal.state == "pending":
+                        await self.repo.update_proposal(
+                            proposal.id, state="void", decided_at=now
+                        )
+                await self._to_self(grant.request_id, now)
+            return await self.impact(owner, grant.id)
 
     async def renew(self, owner_subject: str, request_id: str) -> GrantRecord:
         """续期：生效了的孵化授权（含刚过期的）续到 30 天后。"""
@@ -194,33 +301,6 @@ class KnowbotPlatformService:
             )
             await self.repo.add_grant(grant)
             return grant
-
-    async def withdraw_test(self, owner_subject: str, grant_id: str) -> None:
-        """还没开测的平台测试，作者收回：授权撤销。"""
-        grant = await self.repo.get_grant(parse_id(grant_id, "grant"))
-        request = (
-            None if grant is None else await self.repo.get_request(grant.request_id)
-        )
-        if (
-            grant is None
-            or request is None
-            or request.owner_subject != owner_subject
-            or grant.kind != "test"
-        ):
-            raise NotFoundError("No such grant", code="grant_not_found")
-        async with self.repo.transaction():
-            locked = await self.repo.get_grant(grant.id, for_update=True)
-            assert locked is not None
-            if locked.status not in ("pending", "active"):
-                raise _conflict("This grant has ended", "grant_ended")
-            tests = await self.repo.list_tests(draft_id=locked.draft_id)
-            if any(
-                t.mode == "platform" for t in tests if t.started_at >= locked.granted_at
-            ):
-                raise _conflict("The platform test has started", "test_started")
-            await self.repo.update_grant(
-                locked.id, status="revoked", ended_by=owner_subject, ended_at=self.now()
-            )
 
     # ---------- 平台 ----------
     async def hand_back(self, request_id: str, operator: str) -> None:

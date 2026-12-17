@@ -693,7 +693,9 @@ class KnowbotIncubation(TimestampMixin, Base):
     )
     owner_subject: Mapped[str] = mapped_column(String(512), nullable=False)
     round: Mapped[int] = mapped_column(Integer, nullable=False)
-    # 方式：self 自助 AI（作者自己点的）；platform 留给以后的平台孵化
+    platform_grant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("knowbot_platform_grant.id", ondelete="RESTRICT")
+    )
     mode: Mapped[str] = mapped_column(String(8), nullable=False, server_default="self")
     action: Mapped[str] = mapped_column(String(8), nullable=False)
     instruction: Mapped[str | None] = mapped_column(Text)
@@ -724,6 +726,9 @@ class KnowbotIncubation(TimestampMixin, Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
+        CheckConstraint(
+            "platform_grant_id IS NULL OR mode='platform'", name="round_grant_mode"
+        ),
         UniqueConstraint("request_id", "round", name="uq_knowbot_incubation_round"),
         UniqueConstraint("run_id", name="uq_knowbot_incubation_run"),
         CheckConstraint("round >= 1", name="ck_knowbot_incubation_round"),

@@ -376,6 +376,7 @@ def _incubation(row: KnowbotIncubation) -> IncubationRecord:
         owner_subject=row.owner_subject,
         round=row.round,
         mode=row.mode,
+        platform_grant_id=row.platform_grant_id,
         action=row.action,
         instruction=row.instruction,
         step_id=row.step_id,
@@ -431,7 +432,7 @@ def _question(row: KnowbotQuestion) -> QuestionRecord:
     )
 
 
-def _visible_requests():
+def visible_requests():
     """A fixed-only parent retires once it has no newer author work."""
     draft = select(KnowbotDraft.id).where(KnowbotDraft.request_id == KnowbotRequest.id)
     schema = KnowbotDraft.manifest["schema"].astext
@@ -542,7 +543,7 @@ class SqlKnowlabRepository:
                 )
                 .exists(),
             )
-        query = _visible_requests().where(eligible)
+        query = visible_requests().where(eligible)
         if actor_id is not None:
             query = query.where(
                 KnowbotRequest.id.in_(
@@ -735,7 +736,7 @@ class SqlKnowlabRepository:
         # 改版、记答案走 update，身份表里那份可能旧了：每次都读库
         row = (
             await self.session.execute(
-                _visible_requests()
+                visible_requests()
                 .where(KnowbotRequest.id == request_id)
                 .execution_options(populate_existing=True)
             )
@@ -758,7 +759,7 @@ class SqlKnowlabRepository:
     ) -> Sequence[RequestRecord]:
         rows = (
             await self.session.execute(
-                _visible_requests()
+                visible_requests()
                 .where(KnowbotRequest.owner_subject == owner_subject)
                 .order_by(KnowbotRequest.created_at.desc(), KnowbotRequest.id)
                 .execution_options(populate_existing=True)
@@ -769,7 +770,7 @@ class SqlKnowlabRepository:
     async def list_requests(self) -> Sequence[RequestRecord]:
         rows = (
             await self.session.execute(
-                _visible_requests()
+                visible_requests()
                 .order_by(KnowbotRequest.created_at.desc(), KnowbotRequest.id)
                 .execution_options(populate_existing=True)
             )
@@ -1613,6 +1614,7 @@ class SqlKnowlabRepository:
             owner_subject=record.owner_subject,
             round=record.round,
             mode=record.mode,
+            platform_grant_id=record.platform_grant_id,
             action=record.action,
             instruction=record.instruction,
             step_id=record.step_id,

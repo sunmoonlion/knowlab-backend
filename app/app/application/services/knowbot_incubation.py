@@ -238,7 +238,7 @@ class KnowbotIncubationService:
 
     # ---------- 发起 ----------
     async def _answers(
-        self, request: RequestRecord, mode: str = "self"
+        self, request: RequestRecord, platform_grant_id: uuid.UUID | None = None
     ) -> list[QuestionRecord]:
         """这个名称里作者答过的孵化缺口（第二轮起带上）。"""
         gaps = [
@@ -246,11 +246,11 @@ class KnowbotIncubationService:
             for q in await self.repo.list_gaps(request_ids=[request.id])
             if q.answered_by == "user" and q.answer is not None
         ]
-        if mode == "platform":
+        if platform_grant_id is not None:
             platform_round_ids = {
                 r.id
                 for r in await self.repo.list_incubations(request_id=request.id)
-                if r.mode == "platform"
+                if r.platform_grant_id == platform_grant_id
             }
             return [q for q in gaps if q.incubation_id in platform_round_ids]
         return gaps
@@ -267,7 +267,7 @@ class KnowbotIncubationService:
         environment_id: str | None = None,
         workspace_root: str | None = None,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
-        mode: str = "self",
+        platform_grant_id: uuid.UUID | None = None,
         with_test: bool = False,
         selection_revision: int | None = None,
         node_edit: NodeEdit | None = None,
@@ -276,6 +276,7 @@ class KnowbotIncubationService:
 
         with_test：带上最近一次有结论的测试的报告（只许「让 AI 改…」，第 8.4 节）；
         这个名称还没有测出结论的回 409 test_report_missing。"""
+        mode = "platform" if platform_grant_id else "self"
         request = await self._request(owner_subject, request_id)
         if node_edit and (action != "revise" or selection_revision is None):
             raise BadRequestError(
@@ -344,6 +345,17 @@ class KnowbotIncubationService:
             )
         async with self.repo.transaction():
             await self.repo.lock_request(request.id)
+            if platform_grant_id is not None:
+                grant = live_incubation(
+                    await self.repo.list_grants([request.id]), self.now()
+                )
+                if (
+                    not grant
+                    or grant.status != "active"
+                    or grant.id != platform_grant_id
+                ):
+                    raise NotFoundError("No such request", code="request_not_found")
+                budget_limit = f"{grant.budget_limit:.2f}"
             current = await self.repo.get_workdraft(request.id, for_update=True)
             if current is None:  # 还没存过：建一份空的，起草就从种子起
                 current = await self.repo.create_workdraft(
@@ -417,7 +429,7 @@ class KnowbotIncubationService:
             if not text.strip():
                 raise BadRequestError("The idea is empty", code="seed_empty")
             answered = sorted(
-                await self._answers(fresh, mode=mode),
+                await self._answers(fresh, platform_grant_id),
                 key=lambda q: (
                     q.answered_at.isoformat() if q.answered_at else q.asked_at,
                     str(q.id),
@@ -508,6 +520,7 @@ class KnowbotIncubationService:
                     answer_ids=[str(q.id) for q in answered],
                     started_at=self.now(),
                     mode=mode,
+                    platform_grant_id=platform_grant_id,
                 )
             )
         try:
@@ -665,8 +678,7 @@ class KnowbotIncubationService:
             action=action,
             instruction=instruction,
             step_id=step_id,
-            budget_limit=f"{grant.budget_limit:.2f}",
-            mode="platform",
+            platform_grant_id=grant.id,
         )
 
     async def operator_rounds(
@@ -681,9 +693,16 @@ class KnowbotIncubationService:
         )
         if request is None or grant is None or grant.status != "active":
             raise NotFoundError("No such request", code="request_not_found")
-        return await self.repo.list_incubations(
-            request_id=request.id, mode="platform", before=before, latest_limit=limit
-        )
+        return [
+            row
+            for row in await self.repo.list_incubations(
+                request_id=request.id,
+                mode="platform",
+                before=before,
+                latest_limit=limit,
+            )
+            if row.platform_grant_id == grant.id
+        ]
 
     async def gaps_for_rounds(
         self, records: Sequence[IncubationRecord]
@@ -691,7 +710,7 @@ class KnowbotIncubationService:
         grouped: dict[uuid.UUID, list[QuestionRecord]] = {r.id: [] for r in records}
         if grouped:
             for gap in await self.repo.list_gaps(incubation_ids=grouped.keys()):
-                if gap.incubation_id in grouped:
+                if gap.incubation_id is not None and gap.incubation_id in grouped:
                     grouped[gap.incubation_id].append(gap)
         return grouped
 
@@ -725,6 +744,19 @@ class KnowbotIncubationService:
                 changes["task_id"] = result.task_id
             if result.final:
                 changes["finished_at"] = self.now()
+            if record.mode == "platform":
+                grant = live_incubation(
+                    await self.repo.list_grants([record.request_id]), self.now()
+                )
+                if (
+                    not grant
+                    or grant.status != "active"
+                    or record.platform_grant_id != grant.id
+                ):
+                    # Retain the execution receipt and actual metering. Do not accept
+                    # suggestions or questions under a withdrawn or different grant.
+                    await self.repo.update_incubation(record.id, **changes)
+                    return
             handback = result.handback
             if handback is not None and (
                 bool(record.seed.get("selection_context"))

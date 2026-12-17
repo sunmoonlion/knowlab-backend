@@ -117,7 +117,7 @@ def _run_in_knowbench(script: str) -> subprocess.CompletedProcess[str]:
     clean_env = dict(os.environ)
     clean_env.pop("VIRTUAL_ENV", None)
     return subprocess.run(
-        ["uv", "run", "python", "-c", script],
+        ["uv", "run", "--locked", "python", "-c", script],
         cwd=KNOWBENCH_APP_DIR,
         capture_output=True,
         text=True,

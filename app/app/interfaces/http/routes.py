@@ -11,6 +11,7 @@ from app.interfaces.http.internal.delivery_metrics import (
 from app.interfaces.http.internal.incubation_requests import (
     router as incubation_requests_router,
 )
+from app.interfaces.http.internal.owner_grants import router as grants_router
 from app.interfaces.http.internal.supply_status import router as supply_status_router
 from app.interfaces.http.web.auth import router as web_auth_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
@@ -32,3 +33,4 @@ router.include_router(knowbot_web_router)
 router.include_router(knowbot_admin_router)
 router.include_router(preferences_router)
 router.include_router(visits_router)
+router.include_router(grants_router)

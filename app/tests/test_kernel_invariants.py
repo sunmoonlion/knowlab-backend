@@ -79,6 +79,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261215_0034_identity_binding.py",
         "20261215_0035_lab_assignment.py",
         "20261215_0036_lab_conflict.py",
+        "20261217_0037_round_grant.py",
     ]
     contents = [path.read_text() for path in revisions]
     assert sum("down_revision = None" in content for content in contents) == 1

@@ -118,6 +118,8 @@ from app.domain.knowbots.lifecycle import (
 )
 from app.domain.knowbots.manual_release import ManualReleaseDecision
 from app.domain.knowbots.platform_grants import (
+    GrantImpact,
+    GrantWithdrawal,
     LightAcceptanceIn,
 )
 from app.domain.knowbots.selection import NodeEdit
@@ -1731,3 +1733,23 @@ async def decide_manual_release(
             await service.decide(str(parse_id(release_id)), admin.subject, body)
         )
     )
+
+
+@web_router.get("/authorizations/{grant_id}")
+async def authorization_impact(
+    principal: User, platform: Platform, grant_id: UUID, response: Response
+) -> GrantImpact:
+    response.headers.update(NO_STORE)
+    return await platform.impact(principal.subject, grant_id)
+
+
+@web_router.post("/authorizations/{grant_id}/withdraw")
+async def withdraw_authorization(
+    principal: User,
+    platform: Platform,
+    grant_id: UUID,
+    body: GrantWithdrawal,
+    response: Response,
+) -> GrantImpact:
+    response.headers.update(NO_STORE)
+    return await platform.withdraw(principal.subject, grant_id, body)
