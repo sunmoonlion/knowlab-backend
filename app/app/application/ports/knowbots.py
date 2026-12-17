@@ -1036,6 +1036,10 @@ class RuntimeTestClient(Protocol):
         self, runtime: str, request: Any
     ) -> dict[str, Any]: ...
 
+    async def review_formal_models(
+        self, runtime: str, request: Any
+    ) -> dict[str, Any]: ...
+
     async def submit_formal_method_execution(
         self, runtime: str, request: Any
     ) -> dict[str, Any]: ...

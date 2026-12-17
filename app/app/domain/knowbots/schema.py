@@ -32,6 +32,8 @@ from app.domain.knowbots.formal_method_execution import (
     FormalMethodExecutionResult,
     PrepareBranchReview,
     ReceiveBranch,
+    TrialModelPreview,
+    TrialModelReview,
 )
 from app.domain.knowbots.incubation import IncubationRequestV1, IncubationResultV1
 from app.domain.knowbots.test_run import (
@@ -76,6 +78,11 @@ CONTRACTS: dict[str, tuple[str, dict[str, tuple[type[BaseModel], str]]]] = {
     FORMAL_METHOD: (
         "https://contracts.sunmoonai.com/knowlab/formal-method/v1/",
         {
+            "model-review.schema.json": (TrialModelReview, "formal trial model review"),
+            "model-preview.schema.json": (
+                TrialModelPreview,
+                "formal trial model preview",
+            ),
             "execution-request.schema.json": (
                 FormalMethodExecutionRequest,
                 "formal-method execution v1 request",

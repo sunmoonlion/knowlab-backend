@@ -20,7 +20,10 @@ from app.domain.knowbots.formal_method_execution import (
     FormalMethodExecutionRequest,
     FormalMethodExecutionResult,
     FormalTestSuiteDraft,
+    ReviewFormalModels,
+    TrialSelection,
     evaluate_assertions,
+    fingerprint,
 )
 from app.infrastructure.repositories.knowbots import SqlKnowlabRepository
 from tests.studio_fixtures import save_studio_method
@@ -103,7 +106,56 @@ class ExecutionRuntime(Runtime):
         self.executions = {}
         self.submitted = {}
 
+        self.account = uuid4()
+        self.sandbox = uuid4()
+        self.revision = 1
+        self.calls = 0
+
+    async def review_formal_models(self, runtime, request):
+        digest = request.request.fingerprint()
+        probe = request.request.execution.model_probe
+        source = request.request.draft.source
+        if not probe and not (source and source.is_instruction):
+            return dict(
+                request_digest=digest, rows=[], approval=None, issues=[], maximum=None
+            )
+        option = dict(
+            credential_id=self.account,
+            provider="local",
+            model="test",
+            revision=self.revision,
+            connection_name="Only me",
+            maximum=None if probe else "0.01",
+            currency="CNY",
+            destination="https://fixture.invalid",
+            price_as_of=None,
+            family=None,
+        )
+        role = dict(role_version="1", source="default")
+        return dict(
+            request_digest=digest,
+            rows=[
+                dict(
+                    role="executor",
+                    **role,
+                    options=[option],
+                    selected=option,
+                    inherited=option,
+                    inherited_source="default",
+                    issue=None,
+                )
+            ],
+            approval=dict(
+                basis=fingerprint([digest, str(self.account), self.revision]),
+                sandbox_id=self.sandbox,
+                roles={"executor": dict(**option, **role, policy=fingerprint("test"))},
+            ),
+            issues=[],
+            maximum=option["maximum"],
+        )
+
     async def submit_formal_method_execution(self, runtime, request):
+        self.calls += 1
         previous = self.submitted.get(request.run_id)
         if previous is not None:
             assert previous == request
@@ -119,6 +171,11 @@ class ExecutionRuntime(Runtime):
                 "request_id": str(request.request_id),
                 "method_id": str(request.method_id),
                 "request_digest": request.fingerprint(),
+                **(
+                    {"models": request.execution.models.model_dump(mode="json")}
+                    if request.execution.models
+                    else {}
+                ),
                 "suite": request.execution.suite.reference().model_dump(mode="json"),
                 "status": "pending",
                 "admission": admission,
@@ -166,7 +223,36 @@ async def prepared(repo=None, runtime=None, *, caller="host", carrier="mcp"):
             "execution": spec,
         }
     )
+    if caller == "model" or carrier == "skill_instruction":
+        command = await reviewed(service, mid, command)
     return repo, runtime, service, mid, command
+
+
+async def reviewed(service, mid, command):
+    body = ReviewFormalModels.model_validate(
+        {**command.model_dump(exclude={"selection"}), "choices": {}}
+    )
+    preview = await service.preview_models(OWNER, str(mid), body)
+    selection = TrialSelection(basis=preview["approval"]["basis"], choices={})
+    return command.model_copy(update={"selection": selection})
+
+
+@pytest.mark.asyncio
+async def test_model_confirmation_freezes_only_the_run_and_recovers_without_dispatch():
+    repo, runtime, service, mid, command = await prepared(caller="model")
+    assert not repo.bindings and not repo.suites and not runtime.calls
+    runtime.revision += 1
+    for proposal in (command, command.model_copy(update={"selection": None})):
+        with pytest.raises(ConcurrencyConflictError):
+            await service.execute(OWNER, str(mid), proposal)
+    assert not repo.bindings and not repo.suites and not runtime.calls
+    current = await reviewed(service, mid, command)
+    original = await service.execute(OWNER, str(mid), current)
+    assert original["models"]["roles"]["executor"]["revision"] == 2
+    runtime.revision += 1
+    assert await service.execute(OWNER, str(mid), current) == original
+    assert runtime.calls == 1
+    assert all("credential_id" not in str(suite) for suite in repo.suites.values())
 
 
 @pytest.mark.asyncio
@@ -591,7 +677,17 @@ async def test_postgres_suite_concurrent_freeze_and_new_version(db, caller):
     with pytest.raises(ConcurrencyConflictError):
         await execute_once(ExecuteFormalMethod.model_validate(changed))
     changed["execution"]["suite"]["version"] = 2
-    newer = await execute_once(ExecuteFormalMethod.model_validate(changed))
+    next_command = ExecuteFormalMethod.model_validate(changed)
+    if caller == "model":
+        async with db() as session:
+            from app.application.services.formal_methods import FormalMethodService
+
+            next_command = await reviewed(
+                FormalMethodService(SqlKnowlabRepository(session), runtime),
+                mid,
+                next_command,
+            )
+    newer = await execute_once(next_command)
     assert newer["suite"]["digest"] != first["suite"]["digest"]
     async with db() as session:
         repo = SqlKnowlabRepository(session)

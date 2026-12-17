@@ -111,6 +111,7 @@ from app.domain.knowbots.formal_method_execution import (
     ExecuteFormalMethod,
     PrepareBranchReview,
     ReceiveBranch,
+    ReviewFormalModels,
 )
 from app.domain.knowbots.lifecycle import (
     AcceptanceIn,
@@ -1178,6 +1179,17 @@ async def formal_test_suite(
     return _ok(
         await methods.test_suite(principal.subject, request_id, suite_id, version)
     )
+
+
+@web_router.post("/method-units/{method_id}/executions/model-review")
+async def review_trial_models(
+    principal: User,
+    methods: FormalMethods,
+    method_id: ItemId,
+    body: ReviewFormalModels,
+) -> JSONResponse:
+    """The studio checks cases and costs for the current author."""
+    return _ok(await methods.preview_models(principal.subject, method_id, body))
 
 
 @web_router.post("/method-units/{method_id}/executions")

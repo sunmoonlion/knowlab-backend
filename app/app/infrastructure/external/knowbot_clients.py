@@ -354,6 +354,11 @@ class RuntimeTestClients:
         )
         return body
 
+    async def review_formal_models(self, runtime, request):
+        return await self._submit_formal(
+            runtime, "/formal-method-executions/model-review", request
+        )
+
     async def submit_formal_method_execution(self, runtime, request):
         return await self._submit_formal(runtime, "/formal-method-executions", request)
 

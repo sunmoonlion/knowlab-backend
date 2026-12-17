@@ -282,6 +282,12 @@ async def test_author_matches_and_validates_only_granted_shared_outputs(
         trials = ExecutionRuntime()
         monkeypatch.setattr(
             runtime,
+            "review_formal_models",
+            checked(trials.review_formal_models),
+            raising=False,
+        )
+        monkeypatch.setattr(
+            runtime,
             "submit_formal_method_execution",
             checked(trials.submit_formal_method_execution),
             raising=False,

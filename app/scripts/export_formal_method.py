@@ -25,6 +25,8 @@ from app.domain.knowbots.formal_method_execution import (
     FormalTestSuite,
     PrepareBranchReview,
     ReceiveBranch,
+    ReviewFormalModels,
+    TrialModelPreview,
 )
 from app.domain.knowbots.schema import FORMAL_METHOD, render
 
@@ -40,6 +42,8 @@ BACKEND_FILES = {**FILES, "selection.py": "incubation_selection.py"}
 WEB_MODELS = {
     "draft": FormalMethodDraft,
     "execution-command": ExecuteFormalMethod,
+    "model-command": ReviewFormalModels,
+    "model-preview": TrialModelPreview,
     "execution-input": FormalExecutionInput,
     "execution-request": FormalMethodExecutionRequest,
     "execution-result": FormalMethodExecutionResult,
@@ -115,6 +119,8 @@ def generate(consumer: Path) -> dict[Path, str]:
             "validation-result",
             "registration-request",
             "registration-result",
+            "model-review",
+            "model-preview",
             "execution-request",
             "execution-result",
             "execution-decision",

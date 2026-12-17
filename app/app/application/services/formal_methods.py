@@ -63,6 +63,9 @@ from app.domain.knowbots.formal_method_execution import (
     FormalTestSuite,
     PrepareBranchReview,
     ReceiveBranch,
+    ReviewFormalModels,
+    TrialModelPreview,
+    TrialModelReview,
 )
 from app.domain.knowbots.formal_method_plan import (
     expand_unique_plan,
@@ -427,41 +430,140 @@ class FormalMethodService:
                 code="formal_execution_invalid",
             )
 
+    async def _trial(self, owner, mid, command, shared):
+        request, _, admission, _, _ = await self._prepare(
+            owner,
+            mid,
+            ValidateFormalMethod(
+                request_id=command.request_id,
+                revision=command.revision,
+                run_id=command.run_id,
+            ),
+            shared=shared,
+        )
+        try:
+            payload = FormalMethodExecutionRequest.model_validate(
+                {
+                    **admission.model_dump(mode="json", by_alias=True),
+                    "contract": EXECUTION_CONTRACT,
+                    "execution": command.execution.freeze().model_dump(mode="json"),
+                }
+            )
+        except ValueError as exc:
+            raise BadRequestError(
+                str(exc), code="formal_execution_unsupported"
+            ) from exc
+        return request, payload
+
+    async def _review_trial(self, runtime, payload, choices):
+        raw = await self.runtimes.review_formal_models(
+            runtime, TrialModelReview(request=payload, choices=choices)
+        )
+        try:
+            review = TrialModelPreview.model_validate(raw)
+            if review.request_digest != payload.fingerprint() or (
+                review.approval
+                and review.approval.choices()
+                != {
+                    key: value.model_dump(mode="json") for key, value in choices.items()
+                }
+            ):
+                raise ValueError("Different trial or model choices")
+            return review
+        except ValueError as exc:
+            raise BadGatewayError(
+                "Invalid trial model review", code="formal_execution_invalid"
+            ) from exc
+
+    async def preview_models(self, owner, method_id, command: ReviewFormalModels):
+        mid = parse_id(method_id, "method")
+        shared = await self._shared_dependencies(
+            owner, command.request_id, command.revision
+        )
+        async with self.repo.transaction():
+            request, payload = await self._trial(owner, mid, command, shared)
+            if await self.repo.formal_trial_binding(command.run_id):
+                raise ConcurrencyConflictError(
+                    "Read the original trial", code="formal_run_conflict"
+                )
+        review = await self._review_trial(request.runtime, payload, command.choices)
+        return review.model_dump(mode="json")
+
+    @staticmethod
+    def _confirmed(payload, selection, models):
+        if (selection.basis if selection else None) != (
+            models.basis if models else None
+        ) or (
+            selection
+            and selection.model_dump(mode="json")["choices"] != models.choices()
+        ):
+            raise ConcurrencyConflictError(
+                "Review current trial models and prices", code="trial_models_changed"
+            )
+        return payload.model_copy(
+            update={
+                "execution": payload.execution.model_copy(update={"models": models})
+            }
+        )
+
     async def execute(self, owner: str, method_id: str, command: ExecuteFormalMethod):
         mid = parse_id(method_id, "method")
         shared = await self._shared_dependencies(
             owner, command.request_id, command.revision
         )
         async with self.repo.transaction():
-            request, current, admission, _, _ = await self._prepare(
-                owner,
-                mid,
-                ValidateFormalMethod(
-                    request_id=command.request_id,
-                    revision=command.revision,
-                    run_id=command.run_id,
-                ),
-                shared=shared,
-            )
-            try:
-                payload = FormalMethodExecutionRequest.model_validate(
-                    {
-                        **admission.model_dump(mode="json", by_alias=True),
-                        "contract": EXECUTION_CONTRACT,
-                        "execution": command.execution.freeze().model_dump(mode="json"),
-                    }
+            request, proposed = await self._trial(owner, mid, command, shared)
+            existing = await self.repo.formal_trial_binding(command.run_id)
+        selection = command.selection
+        if not existing:
+            models = None
+            if (
+                selection
+                or proposed.execution.model_probe
+                or isinstance(proposed.draft.definition.procedure, Orchestration)
+                or (proposed.draft.source and proposed.draft.source.is_instruction)
+            ):
+                review = await self._review_trial(
+                    request.runtime, proposed, selection.choices if selection else {}
                 )
-            except ValueError as exc:
-                raise BadRequestError(
-                    str(exc), code="formal_execution_unsupported"
-                ) from exc
-            await self.repo.freeze_formal_test_suite(
-                owner, request.id, payload.execution.suite.model_dump(mode="json")
+                if review.issues:
+                    raise ConcurrencyConflictError(
+                        "Check model availability and case budgets",
+                        code="trial_models_changed",
+                    )
+                models = review.approval
+            payload = self._confirmed(proposed, selection, models)
+            async with self.repo.transaction():
+                # The runtime lookup is outside the draft lock. Recheck before freezing.
+                locked, current = await self._trial(owner, mid, command, shared)
+                if current != proposed or locked.runtime != request.runtime:
+                    raise ConcurrencyConflictError(
+                        "Review the changed draft", code="formal_run_conflict"
+                    )
+                existing = await self.repo.formal_trial_binding(command.run_id)
+                if not existing:
+                    suite = payload.execution.suite
+                    await self.repo.freeze_formal_test_suite(
+                        owner, request.id, suite.model_dump(mode="json")
+                    )
+                    await self.repo.bind_formal_trial(
+                        payload.run_id,
+                        payload.fingerprint(),
+                        suite.suite_id,
+                        suite.version,
+                    )
+        if existing:
+            # A bound id may already have reached the runner. Only read its receipt.
+            original = await self.execution(
+                owner, method_id, str(request.id), str(command.run_id)
             )
-            suite = payload.execution.suite
-            await self.repo.bind_formal_trial(
-                payload.run_id, payload.fingerprint(), suite.suite_id, suite.version
-            )
+            result = FormalMethodExecutionResult.model_validate(original)
+            submitted = self._confirmed(proposed, selection, result.models)
+            if submitted.fingerprint() != result.request_digest:
+                raise ConcurrencyConflictError(
+                    "Trial id already used", code="formal_run_conflict"
+                )
+            return original
         raw = await self.runtimes.submit_formal_method_execution(
             request.runtime, payload
         )
@@ -469,7 +571,8 @@ class FormalMethodService:
             raw, run_id=payload.run_id, request_id=request.id, method_id=mid
         )
         if (
-            result.request_digest != payload.fingerprint()
+            result.models != payload.execution.models
+            or result.request_digest != payload.fingerprint()
             or result.suite != payload.execution.suite.reference()
         ):
             raise BadGatewayError(
@@ -477,7 +580,7 @@ class FormalMethodService:
                 code="formal_execution_invalid",
             )
         if result.admission.receipt:
-            self._receipt(admission, result.admission)
+            self._receipt(payload.admission_request(), result.admission)
         self._execution_cases(result, payload.execution.suite)
         return result.model_dump(mode="json")
 
@@ -505,7 +608,7 @@ class FormalMethodService:
             ):
                 raise BadGatewayError(
                     "Execution differs from the submitted trial. "
-                    "Resubmit the original request to verify it.",
+                    "Check the original trial receipt.",
                     code="formal_execution_invalid",
                 )
             suite = await self.repo.formal_test_suite(
