@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
+from app.application.dto.visit_snapshot import Snapshot, Visitor, selected
 from app.application.errors.exceptions import NotFoundError
 from app.domain.security import Principal
 from app.infrastructure.repositories.grant_index import read_grants
@@ -26,7 +27,9 @@ SELECTORS = {
 }
 
 
-async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
+async def inspect_position(
+    p: Principal | Visitor, page: str, selectors: dict[str, str]
+) -> Snapshot:
     if page.startswith("authorizations/"):
         if selectors:
             raise NotFoundError()
@@ -35,23 +38,27 @@ async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
             result = await read_grants(db, p.subject, datetime.now(UTC), None, 1, pin)
         if not result.items:
             raise NotFoundError()
-        return result.items[0].revision
+        return selected(
+            result.items[0].revision, "authorization", UUID(page.split("/")[1]), None
+        )
     if not page.startswith("studio/"):
-        return "home"
+        return Snapshot("home")
     try:
         method = UUID(page.split("/")[1])
     except ValueError:
         raise NotFoundError() from None
     async with get_postgres().session_factory() as db:
-        value = await db.scalar(
-            text("""
-          SELECT coalesce(w.revision,0)
+        row = (
+            await db.execute(
+                text("""
+          SELECT coalesce(w.revision,0),w.body->>'name'
           FROM knowbot_method m LEFT JOIN knowbot_workdraft w
             ON w.method_id=m.id AND w.owner_subject=m.owner_subject
           WHERE m.id=:method AND m.owner_subject=:owner
         """),
-            dict(method=method, owner=p.subject),
-        )
-        if value is None:
+                dict(method=method, owner=p.subject),
+            )
+        ).one_or_none()
+        if row is None:
             raise NotFoundError()
-        return str(value)
+        return selected(row[0], "method", method, row[1])
