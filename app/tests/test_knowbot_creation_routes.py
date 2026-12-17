@@ -220,10 +220,10 @@ async def test_the_whole_life_through_the_api(wired, monkeypatch, tmp_path) -> N
 
         # 受理
         c.cookies.set(ADMIN_SID, "incubation")
+        counts = "/api/admin/v1/knowbot-counts"
+        assert (await c.get(counts)).json()["counts"]["acceptance"] == 0
         await claim(c, "acceptance")
-        assert (await c.get("/api/admin/v1/knowbot-counts")).json()["counts"][
-            "acceptance"
-        ] == 1
+        assert (await c.get(counts)).json()["counts"]["acceptance"] == 1
         [pending] = (await c.get("/api/admin/v1/knowbot-board/acceptance")).json()[
             "items"
         ]
@@ -462,7 +462,7 @@ async def test_the_old_data_routes_are_gone(wired) -> None:
         c.cookies.set(ADMIN_SID, "incubation")
         await claim(c, "acceptance")
         detail = (await c.get(f"/api/admin/v1/knowbot-requests/{request_id}")).json()
-        assert "datasets" not in detail and detail["answered"] == []
+        assert "datasets" not in detail and "answered" not in detail
 
 
 @pytest.mark.asyncio
@@ -651,7 +651,7 @@ async def test_operators_see_only_the_platform_steps(wired) -> None:
         await claim(c, "incubation")
         detail = (await c.get(f"/api/admin/v1/knowbot-requests/{request.id}")).json()
         assert [d["draft_id"] for d in detail["drafts"]] == [str(ours.id)]
-        assert detail["tests"] == [] and detail["answered"] == []
+        assert detail["tests"] == [] and "answered" not in detail
         assert detail["summary"]["test"] is None
         assert str(mine.id) not in str(detail["timeline"])
         assert str(test.id) not in str(detail["timeline"])

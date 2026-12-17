@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import copy
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -57,11 +57,6 @@ def _parse(value: str) -> uuid.UUID:
 
 def _conflict(message: str, code: str) -> ConcurrencyConflictError:
     return ConcurrencyConflictError(message, code=code)
-
-
-def _platform(test: TestRecord, draft: DraftRecord) -> bool:
-    """平台测试、测的是平台孵化的准专家：运营看得到的（SDD 0046 第四节）。"""
-    return test.mode == "platform" and draft.mode == "platform"
 
 
 def _check(question: QuestionRecord, given: AnswerIn) -> dict[str, Any]:
@@ -374,21 +369,6 @@ class KnowbotQuestionService:
         self, owner_subject: str, question_id: str, given: AnswerIn
     ) -> QuestionRecord:
         return await self._answer(question_id, given, by="user", owner=owner_subject)
-
-    async def answered(self, request_id: uuid.UUID) -> Sequence[QuestionRecord]:
-        """这个创意平台测试中答过的问题（管理端孵化下一位准专家时看：只有用户答的记进
-        规则出处，运营答的另看，带改派理由）。自助测的运营看不到（SDD 0046 第四节）。"""
-        out: list[QuestionRecord] = []
-        for draft in await self.repo.list_drafts(request_id=request_id):
-            if draft.mode != "platform":
-                continue
-            for q in await self.repo.list_questions(draft_id=draft.id):
-                if q.answer is None:
-                    continue
-                test = await self.repo.find_test_by_run(q.run_id)
-                if test is not None and _platform(test, draft):
-                    out.append(q)
-        return out
 
     async def answered_by_user(self, owner_subject: str) -> list[QuestionRecord]:
         """这个用户答过的问题与孵化缺口（审核栏里的记录），新答的在前。"""

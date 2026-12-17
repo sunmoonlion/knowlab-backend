@@ -411,25 +411,6 @@ def question_view(
     return view
 
 
-def answered_view(q: QuestionRecord, *, admin: bool) -> dict[str, Any]:
-    view: dict[str, Any] = {
-        "question_id": str(q.id),
-        "kind": q.kind,
-        "case_id": q.case_id,
-        "key": q.key,
-        "text": q.text,
-        "answer": q.answer,
-        "answered_by": q.answered_by,
-        "answered_at": iso(q.answered_at),
-        "draft_id": None if q.draft_id is None else str(q.draft_id),
-        "source": "incubation" if q.kind == "gap" else "test",
-        "proposal": q.proposal,
-    }
-    if admin:
-        view["route_reason"] = q.route_reason
-    return view
-
-
 def workdraft_view(
     request: RequestRecord,
     workdraft: WorkdraftRecord | None,

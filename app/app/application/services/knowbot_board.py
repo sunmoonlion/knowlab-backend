@@ -2,7 +2,7 @@
 
 一个名称的一生（Life）：创意各版本、受理单、准专家、测试、专家。两端的栏都从一生里推：
 
-- 管理端（都是过程）：受理 · 孵化 · 测试 · 交付（含全部专家）；每栏数「等我们」的条数。
+- 管理端（都是过程）：受理 · 孵化 · 测试 · 交付。看板数量由 LabDesk 按本人获派事项计算。
 - web端：申请 · 审核（用户的待办箱）· 专家（只看交回了的）；审核数「要你做的」，专家数
   「新交回」。
 - 详情页：顶上一行每个过程最新的一项，下面按时间排的记录。
@@ -518,29 +518,6 @@ def delivery_items(lives: Sequence[Life]) -> list[tuple[str, Life, ExpertRecord]
         for expert in reversed(life.experts):
             out.append((delivery_category(life, expert), life, expert))
     return out
-
-
-def _ours(life: Life, expert: ExpertRecord) -> bool:
-    """交付栏「等我们」：待交回、在审（含自用转公开）、审过了还没交成（含转公开的）。"""
-    return stage_of(expert) in ("to_return", "to_deliver") or (
-        life.open_delivery(expert.id) is not None
-    )
-
-
-def admin_counts(lives: Sequence[Life]) -> dict[str, int]:
-    """每栏「等我们」的条数。"""
-    return {
-        "acceptance": sum(c == "pending" for c, _, _ in acceptance_items(lives))
-        + sum(c == "light_pending" for c, *_ in light_items(lives)),
-        "incubation": sum(c == "todo" for c, _, _ in incubation_items(lives)),
-        "tests": sum(
-            c == "to_start"
-            and isinstance(item, DraftRecord)
-            and start_blocker(life, item) != "version_taken"
-            for c, life, item in lab_test_items(lives)
-        ),
-        "delivery": sum(_ours(life, e) for life in lives for e in life.experts),
-    }
 
 
 # ---------- web端三栏 ----------

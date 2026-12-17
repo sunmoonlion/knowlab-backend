@@ -711,7 +711,7 @@ async def request_detail(
     if item.kind == "test":
         for draft in detail["drafts"]:
             draft["rule_sources"] = []
-    return _ok(detail | {"answered": []})
+    return _ok(detail)
 
 
 @admin_router.post("/knowbot-requests/{request_id}/versions/{version}/acceptance")

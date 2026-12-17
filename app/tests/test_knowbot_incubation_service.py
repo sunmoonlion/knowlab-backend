@@ -350,7 +350,6 @@ async def test_gaps_become_my_questions_and_operators_never_see_them(w) -> None:
         "question"
     ]
     assert await w.questions.operator_queue() == []
-    assert await w.questions.answered(request.id) == []
     with pytest.raises(NotFoundError):
         await w.questions.answer_as_operator(str(gap.id), AnswerIn(text="x"))
     with pytest.raises(NotFoundError):

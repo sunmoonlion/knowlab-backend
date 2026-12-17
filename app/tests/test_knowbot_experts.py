@@ -1135,10 +1135,8 @@ def test_credit_ratings_are_facts_not_investment_ratings(text):
 
 
 @pytest.mark.asyncio
-async def test_counts_include_an_undelivered_conversion_and_replies_hide_bindings(p):
-    """「等我们」把审过却没交成的（含转公开）也算上；审核、作废、重试的回包从运营看的
-    那一份里取（审完的不带绑定）。"""
-    from app.application.services.knowbot_board import admin_counts
+async def test_undelivered_conversion_is_a_retry_and_replies_hide_bindings(p):
+    from app.application.services.lab_desk import current_items
     from app.interfaces.endpoints.knowbot_routes import _operator_delivery
 
     _, expert, _ = await p.platform_expert()
@@ -1154,7 +1152,13 @@ async def test_counts_include_an_undelivered_conversion_and_replies_hide_binding
     )
     assert done.delivered_at is None
     board = KnowbotBoard(p.repo, now=lambda: NOW, knowbase=p.knowbase)
-    assert admin_counts(await board.lives(operator=True))["delivery"] == 1
+    pending = [
+        item
+        for life in await board.lives()
+        for item in current_items(life, NOW)
+        if item.stage == "delivery"
+    ]
+    assert [(item.kind, item.basis) for item in pending] == [("retry", done.id)]
     reply = await _operator_delivery(board, done)
     assert reply["bindings"] == [] and reply["binding_check"] is None
 

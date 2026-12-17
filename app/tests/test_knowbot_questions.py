@@ -221,7 +221,8 @@ async def test_user_answers_to_ask_before_are_remembered_for_retests(testing) ->
     await svc.refresh(str(run.id))
     await svc.start_test(str(draft.id), budget_limit="20", timeout_seconds=600)
     assert runtime.started[-1][1].cases[0].input.answers == {"period": "3y"}
-    answered = await asks.answered(request.id)
+    answered = await asks.answered_by_user(OWNER)
+    assert await asks.answered_by_user("someone-else") == []
     assert [(q.question_id, q.answered_by) for q in answered] == [("q-scope", "user")]
 
 

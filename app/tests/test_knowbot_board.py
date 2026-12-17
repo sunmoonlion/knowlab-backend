@@ -9,7 +9,6 @@ import pytest
 from app.application.services.knowbot_board import (
     KnowbotBoard,
     acceptance_items,
-    admin_counts,
     application_category,
     delivery_items,
     inbox_items,
@@ -62,18 +61,10 @@ async def test_the_admin_columns_follow_the_life(parts):
     request = await _submit(creation)
     lives = await board.lives()
     assert _categories(acceptance_items(lives)) == ["pending"]
-    assert admin_counts(lives) == {
-        "acceptance": 1,
-        "incubation": 0,
-        "tests": 0,
-        "delivery": 0,
-    }
-
     await creation.accept(str(request.id), 1, all_clear(), "admin-1")
     lives = await board.lives()
     assert _categories(acceptance_items(lives)) == ["accepted"]
     assert _categories(incubation_items(lives)) == ["todo"]
-    assert admin_counts(lives)["incubation"] == 1
 
     draft = await entrusted_draft(creation, str(request.id), manifest())
     await creation.request_user_review(str(draft.id), "admin-1")
@@ -86,7 +77,6 @@ async def test_the_admin_columns_follow_the_life(parts):
     assert _categories(incubation_items(lives)) == ["done"]
     [(category, _, item)] = lab_test_items(lives)
     assert category == "to_start" and item.id == draft.id
-    assert admin_counts(lives)["tests"] == 1
 
     await creation.review_rules(str(draft.id), "admin-1")
     test = await creation.start_test(
@@ -94,21 +84,18 @@ async def test_the_admin_columns_follow_the_life(parts):
     )
     lives = await board.lives()
     assert _categories(lab_test_items(lives)) == ["queued"]
-    assert admin_counts(lives)["tests"] == 0
 
     runtime.results[test.run_id] = result(test.run_id, "passed")
     await creation.refresh(str(test.id))
     lives = await board.lives()
     assert _categories(lab_test_items(lives)) == ["finished"]
     assert _categories(delivery_items(lives)) == ["to_return"]
-    assert admin_counts(lives)["delivery"] == 1
     assert incubation_items(lives)[0][0] == "done"  # 出了专家，不用再孵化
 
     [expert] = (await board.lives())[0].experts
     await experts.return_to_user(str(expert.id), "admin-1")
     lives = await board.lives()
     assert _categories(delivery_items(lives)) == ["awaiting_user"]
-    assert admin_counts(lives)["delivery"] == 0  # 等用户，不等我们
 
 
 @pytest.mark.asyncio
