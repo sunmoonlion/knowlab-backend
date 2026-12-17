@@ -25,6 +25,7 @@ from tests.test_knowbot_creation_routes import wired as wired
 def receipt(**updates):
     return ConflictReceipt.model_validate(
         dict(
+            recheck=None,
             check_id=uuid4(),
             result="different",
             revision=14,

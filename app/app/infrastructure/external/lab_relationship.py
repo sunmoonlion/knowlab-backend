@@ -26,6 +26,9 @@ async def check_lab_relationship(request: LabCheck) -> ConflictReceipt:
         )
         if status != 200:
             raise ServiceUnavailableError(code="conflict_unavailable")
-        return ConflictReceipt.model_validate(data)
+        receipt = ConflictReceipt.model_validate(data)
+        if not receipt.covers(request.source, request.issue):
+            raise ServiceUnavailableError(code="conflict_unavailable")
+        return receipt
     except (BadGatewayError, ServiceUnavailableError, ValidationError):
         raise ServiceUnavailableError(code="conflict_unavailable") from None

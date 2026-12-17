@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from app.application.errors.exceptions import (
@@ -690,7 +691,10 @@ class MemoryKnowlab:
 
     async def directory_rows(self) -> Sequence[dict[str, Any]]:
         out = []
-        for request in sorted(self.requests.values(), key=lambda r: r.created_at):
+        for request in sorted(
+            self.requests.values(),
+            key=lambda r: r.created_at or datetime.min.replace(tzinfo=UTC),
+        ):
             drafts = [d for d in self.drafts.values() if d.request_id == request.id]
             if not drafts:
                 continue
@@ -1796,7 +1800,7 @@ async def authorize_test(svc, draft, budget="20"):
     grant = await platform.ask_platform_test(
         request.owner_subject,
         str(draft.id),
-        PlatformTestIn(agree=True, budget_limit=budget),
+        PlatformTestIn(agree=True, budget_limit=Decimal(budget)),
     )
     return await platform.decide_test(
         str(grant.id), LightAcceptanceIn(accepted=True), "intake-operator"
@@ -1810,11 +1814,11 @@ async def entrusted_draft(svc, *args, **kwargs):
 
 
 async def distinct_accounts(check):
-    from datetime import UTC, datetime
 
     from app.application.dto.relationship import ConflictReceipt
 
     return ConflictReceipt(
+        recheck=None,
         check_id=uuid.uuid4(),
         result="different",
         revision=1,
