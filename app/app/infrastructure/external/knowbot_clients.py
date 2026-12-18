@@ -16,6 +16,8 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from app.application.errors.exceptions import (
     BadGatewayError,
     BadRequestError,
@@ -288,12 +290,30 @@ class RuntimeTestClients:
             "GET", f"{USERS}/{quote(subject, safe='')}/formal-method-sources"
         )
         try:
-            if not isinstance(body, dict) or set(body) != {"items"}:
+            if (
+                not isinstance(body, dict)
+                or set(body) != {"items", "labels"}
+                or not isinstance(body["items"], list)
+                or not isinstance(body["labels"], list)
+                or len(body["labels"]) != len(body["items"])
+            ):
                 raise ValueError("Invalid source catalog")
             items = [FormalMethodSource.model_validate(item) for item in body["items"]]
             if any(item.lookup and item.asset_id is not None for item in items):
                 raise ValueError("Lookup catalog contains a private installation")
-            return {"items": [item.model_dump(mode="json") for item in items]}
+            labels = []
+            for item, raw in zip(items, body["labels"], strict=True):
+                if raw is not None and item.kind != "mcp":
+                    raise ValueError("Unexpected display text for source")
+                labels.append(
+                    _OperationText.model_validate(raw).model_dump()
+                    if raw is not None
+                    else None
+                )
+            return {
+                "items": [item.model_dump(mode="json") for item in items],
+                "labels": labels,
+            }
         except (ValueError, TypeError) as exc:
             raise BadGatewayError(
                 "Invalid formal method source catalog", code="formal_sources_invalid"
@@ -673,3 +693,12 @@ class KnowmartDeliveryClient:
             f"/owners/{owner}/sources/{ref}/unlisted/{number}",
             json={"outcome": outcome},
         )
+
+
+class _OperationText(BaseModel):
+    """Visible only in the live picker. It is never part of a procedure."""
+
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=100)
+    purpose: str = Field(max_length=280)
+    category: str = Field(max_length=80)
