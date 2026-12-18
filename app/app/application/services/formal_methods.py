@@ -418,7 +418,7 @@ class FormalMethodService:
                 if candidate.asset_id is not None
                 else None
             )
-            if asset != installation or (candidate.browser and asset is not None):
+            if asset != installation or (candidate.lookup and asset is not None):
                 continue
             if requested.matches(candidate):
                 matches.append(candidate)

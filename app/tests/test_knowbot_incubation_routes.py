@@ -296,8 +296,8 @@ async def test_author_reviews_selection_before_saving_and_source_is_rechecked(
                 title="核对",
                 purpose="核对",
                 method_kind="tool",
-                applies_when=["年度数据齐全"],
-                excludes=["季度预测"],
+                applies_when=("年度数据齐全",),
+                excludes=("季度预测",),
             ),
         ),
         method_id=mid,
@@ -479,8 +479,11 @@ def test_author_receives_the_same_selection_shape_that_was_reviewed():
 
 
 @pytest.mark.asyncio
-async def test_browser_step_rechecks_the_selected_target_without_an_author_account(
-    wired, monkeypatch
+@pytest.mark.parametrize(
+    "location", ["cloud_browser", "local_browser", "local_desktop"]
+)
+async def test_lookup_rechecks_the_selected_target_without_an_author_account(
+    wired, monkeypatch, location
 ):
     from unittest.mock import AsyncMock
 
@@ -506,14 +509,28 @@ async def test_browser_step_rechecks_the_selected_target_without_an_author_accou
         returns="received",
         format="date",
     )
-    identity = dict(
+    identity: dict[str, object] = dict(
         kind="mcp",
         source="https://orders.example.test/orders",
         entry="lookup",
         version="2",
         digest="sha256:" + "d" * 64,
-        browser=browser,
     )
+    field = "browser"
+    change = {"result_path": "/changed"}
+    if location != "cloud_browser":
+        field = "local"
+        del browser["parameter"], browser["result_path"]
+        browser.update(
+            location=location, echo_label="Reference", policy_digest="2" * 64
+        )
+        if location == "local_browser":
+            browser.update(site="https://orders.example.test/tracking")
+            change = {"site": "https://other.example.test/tracking"}
+        else:
+            browser.update(image="Delivery.exe", version="1.2.3")
+            change = {"version": "1.2.4"}
+    identity[field] = browser
     row = dict(**identity, asset_id=None, asset_revision=None, license_basis="reviewed")
     lookup = AsyncMock(return_value={"items": [row]})
     monkeypatch.setattr(svc.runtimes, "formal_method_sources", lookup, raising=False)
@@ -547,13 +564,13 @@ async def test_browser_step_rechecks_the_selected_target_without_an_author_accou
 
         current = procedure["implementation"]
         assert (
-            await save({k: v for k, v in current.items() if k != "browser"})
+            await save({k: v for k, v in current.items() if k != field})
         ).status_code == 409
         assert (
-            await save(dict(current, browser=dict(browser, result_path="/changed")))
+            await save(dict(current, **{field: dict(browser, **change)}))
         ).status_code == 409
         assert (
-            await save(dict(current, browser=dict(browser, cookie="forbidden")))
+            await save(dict(current, **{field: dict(browser, cookie="forbidden")}))
         ).status_code == 400
         assert (
             await save(current, installation=[original["method_id"], 1])
