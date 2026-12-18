@@ -131,7 +131,7 @@ async def test_no_model_key_is_said_before_starting(wired) -> None:
         assert listed.json()["model_key"] is False
         refused = await c.post(
             f"{base}/incubations",
-            json={"action": "draft", "selection_revision": 1},
+            json={"action": "draft", "selection_revision": 1, "budget_limit": "0.75"},
             headers=WEB,
         )
         assert (refused.status_code, refused.json()["code"]) == (

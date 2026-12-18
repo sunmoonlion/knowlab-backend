@@ -268,7 +268,9 @@ async def test_frozen_directory_round_rechecks_pins_and_records_the_adopted_grap
         method_id=mid,
         request_id=request.id,
     )
-    record = await rounds.start(OWNER, rid, action="draft", selection_revision=1)
+    record = await rounds.start(
+        OWNER, rid, budget_limit="20", action="draft", selection_revision=1
+    )
     pin = record.seed["selection_context"]["methods"]["m1"]
     assert pin["reference"]["digest"] == version.digest
     assert pin["inputs"]["value"]["schema"] == {"type": "number"}

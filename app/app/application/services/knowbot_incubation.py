@@ -27,10 +27,11 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
 from pydantic import ValidationError
@@ -85,7 +86,7 @@ from app.domain.knowbots.workdraft import (
 
 log = logging.getLogger(__name__)
 
-DEFAULT_BUDGET = "20"  # 元（0029 第 6.5 节的提议，第 8.2 节）
+
 REFRESH_BATCH = 200  # 后台一次最多刷新几轮（多的下一次再刷）
 DEFAULT_TIMEOUT_SECONDS = 3600  # 同自助测试的默认
 PROPOSAL = "proposal"  # 缺口答「按提议」的选项编号
@@ -263,7 +264,7 @@ class KnowbotIncubationService:
         action: str,
         instruction: str | None = None,
         step_id: str | None = None,
-        budget_limit: str = DEFAULT_BUDGET,
+        budget_limit: str | None,
         environment_id: str | None = None,
         workspace_root: str | None = None,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
@@ -298,13 +299,17 @@ class KnowbotIncubationService:
             raise BadRequestError(
                 "Only revise carries a test report", code="instruction_invalid"
             )
-        try:
-            if Decimal(budget_limit) <= 0:
-                raise InvalidOperation
-        except InvalidOperation:
-            raise BadRequestError(
-                "The budget limit is more than zero", code="budget_invalid"
-            ) from None
+        if platform_grant_id is not None:
+            if budget_limit is not None:
+                raise BadRequestError(
+                    "Only the author grant sets this cap", code="budget_invalid"
+                )
+        elif (
+            not budget_limit
+            or not re.fullmatch(r"[0-9]{1,6}(\.[0-9]{1,2})?", budget_limit)
+            or Decimal(budget_limit) <= 0
+        ):
+            raise BadRequestError("Confirm a positive CNY cap", code="budget_invalid")
         if not self.incubator.configured():
             raise ServiceUnavailableError(
                 "Incubation on knowbench is not configured",
@@ -356,6 +361,7 @@ class KnowbotIncubationService:
                 ):
                     raise NotFoundError("No such request", code="request_not_found")
                 budget_limit = f"{grant.budget_limit:.2f}"
+            assert budget_limit is not None
             current = await self.repo.get_workdraft(request.id, for_update=True)
             if current is None:  # 还没存过：建一份空的，起草就从种子起
                 current = await self.repo.create_workdraft(
@@ -679,6 +685,7 @@ class KnowbotIncubationService:
             instruction=instruction,
             step_id=step_id,
             platform_grant_id=grant.id,
+            budget_limit=None,
         )
 
     async def operator_rounds(

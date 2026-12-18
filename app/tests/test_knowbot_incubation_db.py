@@ -128,6 +128,7 @@ async def test_incubations_migrate_round_trip_and_run_for_real() -> None:
             record = await inc.start(
                 OWNER,
                 str(REQUEST),
+                budget_limit="20",
                 action="draft",
                 environment_id=COMPUTER,
                 workspace_root=COMPUTER_ROOT,
@@ -136,7 +137,7 @@ async def test_incubations_migrate_round_trip_and_run_for_real() -> None:
         async with factory() as session:
             inc, _, _ = services(session)
             with pytest.raises(ConcurrencyConflictError) as caught:
-                await inc.start(OWNER, str(REQUEST), action="draft")
+                await inc.start(OWNER, str(REQUEST), budget_limit="20", action="draft")
             assert caught.value.code == "incubation_running"
         incubator.results[record.run_id] = IncubationResultV1.model_validate(
             {

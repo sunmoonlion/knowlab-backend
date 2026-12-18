@@ -50,7 +50,6 @@ from app.application.services.knowbot_experts import (
     stage_of,
 )
 from app.application.services.knowbot_incubation import (
-    DEFAULT_BUDGET,
     KnowbotIncubationService,
 )
 from app.application.services.knowbot_library import KnowbotLibraryService
@@ -338,9 +337,7 @@ class IncubationIn(BaseModel):
     node_edit: NodeEdit | None = None
     action: Literal["draft", "revise"]
     instruction: str | None = Field(default=None, min_length=1, max_length=4000)
-    budget_limit: str = Field(
-        default=DEFAULT_BUDGET, pattern=r"^[0-9]{1,6}(\.[0-9]{1,2})?$"
-    )
+    budget_limit: str = Field(pattern=r"^[0-9]{1,6}(\.[0-9]{1,2})?$")
     environment_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
     workspace_root: str | None = Field(default=None, min_length=1, max_length=1024)
 

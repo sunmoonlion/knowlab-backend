@@ -137,13 +137,13 @@ async def test_no_model_key_stops_a_round_before_it_starts(w: Wired) -> None:
     request = await w.own()
     w.runtime.key_ready = False
     with pytest.raises(ConcurrencyConflictError) as raised:
-        await w.inc.start(OWNER, str(request.id), action="draft")
+        await w.inc.start(OWNER, str(request.id), budget_limit="20", action="draft")
     assert raised.value.code == "model_key_missing"
     assert w.incubator.started == [] and w.runtime.key_asked == [OWNER]
     assert await w.repo.list_incubations(request_id=request.id) == []
     # 运行方说不准（还没有这个接口）：不拦
     w.runtime.key_ready = None
-    await w.inc.start(OWNER, str(request.id), action="draft")
+    await w.inc.start(OWNER, str(request.id), budget_limit="20", action="draft")
     assert len(w.incubator.started) == 1
 
 
@@ -175,6 +175,7 @@ async def test_no_model_key_stops_self_and_platform_tests(w: Wired) -> None:
         manifest=manifest(),
     )
     from tests.knowbot_fakes import authorize_test
+
     await authorize_test(w.svc, plat)
     await w.repo.update_draft(plat.id, rules_reviewed_by="admin-1")
     with pytest.raises(ConcurrencyConflictError) as again:
@@ -237,13 +238,23 @@ async def test_revise_can_carry_the_latest_test_report(w: Wired) -> None:
     rid = str(request.id)
     with pytest.raises(ConcurrencyConflictError) as missing:
         await w.inc.start(
-            OWNER, rid, action="revise", instruction="照报告改", with_test=True
+            OWNER,
+            rid,
+            budget_limit="20",
+            action="revise",
+            instruction="照报告改",
+            with_test=True,
         )
     assert missing.value.code == "test_report_missing"
     await _finished_test(w, request.id, 1, "passed")
     await _finished_test(w, request.id, 2, "failed")
     await w.inc.start(
-        OWNER, rid, action="revise", instruction="照报告改", with_test=True
+        OWNER,
+        rid,
+        budget_limit="20",
+        action="revise",
+        instruction="照报告改",
+        with_test=True,
     )
     (sent,) = w.incubator.started
     report = sent.test_report
@@ -268,8 +279,12 @@ async def test_only_revise_carries_a_report_and_not_by_default(w: Wired) -> None
     request = await w.own()
     await _finished_test(w, request.id, 1, "failed")
     with pytest.raises(BadRequestError):
-        await w.inc.start(OWNER, str(request.id), action="draft", with_test=True)
-    await w.inc.start(OWNER, str(request.id), action="revise", instruction="改一改")
+        await w.inc.start(
+            OWNER, str(request.id), budget_limit="20", action="draft", with_test=True
+        )
+    await w.inc.start(
+        OWNER, str(request.id), budget_limit="20", action="revise", instruction="改一改"
+    )
     assert w.incubator.started[0].test_report is None
     assert "test_report" not in w.incubator.started[0].model_dump(mode="json")
 
@@ -281,7 +296,7 @@ async def test_accepting_a_whole_step_skips_what_does_not_check_out(w: Wired) ->
     await w.works.save(
         OWNER, rid, revision=0, edits=[("steps", [{"id": "scan"}, {"id": "other"}])]
     )
-    started = await w.inc.start(OWNER, rid, action="draft")
+    started = await w.inc.start(OWNER, rid, budget_limit="20", action="draft")
     w.hand_back(started, HANDBACK)
     done = await w.inc.refresh(OWNER, rid, str(started.id))
     stored, record, accepted, skipped = await w.inc.accept_step(
@@ -312,7 +327,7 @@ async def test_accepting_a_step_needs_a_finished_round_and_fresh_revision(
 ) -> None:
     request = await w.own()
     rid = str(request.id)
-    started = await w.inc.start(OWNER, rid, action="draft")
+    started = await w.inc.start(OWNER, rid, budget_limit="20", action="draft")
     with pytest.raises(ConcurrencyConflictError) as running:
         await w.inc.accept_step(OWNER, rid, str(started.id), "scan", revision=0)
     assert running.value.code == "incubation_state"
@@ -329,7 +344,7 @@ async def test_the_sweep_refreshes_rounds_and_tests_nobody_is_watching(
 ) -> None:
     request = await w.own()
     rid = str(request.id)
-    started = await w.inc.start(OWNER, rid, action="draft")
+    started = await w.inc.start(OWNER, rid, budget_limit="20", action="draft")
     w.hand_back(started, HANDBACK)
     draft = await w.self_draft(request.id)
     test = await w.svc.start_self_test(
@@ -356,8 +371,8 @@ async def test_the_sweep_refreshes_rounds_and_tests_nobody_is_watching(
 async def test_one_failing_round_does_not_stop_the_sweep(w: Wired) -> None:
     first = await w.own()
     second = await w.own()
-    a = await w.inc.start(OWNER, str(first.id), action="draft")
-    b = await w.inc.start(OWNER, str(second.id), action="draft")
+    a = await w.inc.start(OWNER, str(first.id), budget_limit="20", action="draft")
+    b = await w.inc.start(OWNER, str(second.id), budget_limit="20", action="draft")
 
     async def flaky(incubation_id: str) -> IncubationResultV1:
         if incubation_id == a.run_id:
@@ -411,7 +426,7 @@ async def test_the_platform_view_lists_what_the_platform_asked(w: Wired) -> None
     w.hand_back(platform_round, HANDBACK)
     await w.inc.refresh(OWNER, rid, str(platform_round.id))
     # 作者自己发起的那一轮的缺口不算平台问的
-    await w.inc.start(OWNER, rid, action="draft")
+    await w.inc.start(OWNER, rid, budget_limit="20", action="draft")
     mine = (await w.repo.list_incubations(request_id=request.id))[-1]
     w.hand_back(mine, HANDBACK)
     await w.inc.refresh(OWNER, rid, str(mine.id))
@@ -440,7 +455,9 @@ async def test_the_platform_view_lists_what_the_platform_asked(w: Wired) -> None
 
 async def test_a_self_name_has_nothing_from_the_platform(w: Wired) -> None:
     request = await w.own()
-    started = await w.inc.start(OWNER, str(request.id), action="draft")
+    started = await w.inc.start(
+        OWNER, str(request.id), budget_limit="20", action="draft"
+    )
     w.hand_back(started, HANDBACK)
     await w.inc.refresh(OWNER, str(request.id), str(started.id))
     life = await w.board.life(str(request.id), OWNER)
@@ -469,7 +486,12 @@ async def test_revision_distinguishes_which_year_failed():
     report["cases"][0]["expectations"] = [True, False]
     world.repo.tests[test.id] = replace(test, report=report)
     await world.inc.start(
-        OWNER, str(request.id), action="revise", instruction="按报告改", with_test=True
+        OWNER,
+        str(request.id),
+        budget_limit="20",
+        action="revise",
+        instruction="按报告改",
+        with_test=True,
     )
     checks = world.incubator.started[0].test_report.cases[0].expectations
     assert [check.passed for check in checks] == [True, False]

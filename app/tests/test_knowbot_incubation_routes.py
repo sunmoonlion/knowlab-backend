@@ -106,7 +106,13 @@ async def test_rounds_need_my_session_csrf_and_my_name(wired) -> None:
         assert refused.status_code == 404
         assert (
             await c.post(
-                base, json={"action": "draft", "selection_revision": 1}, headers=WEB
+                base,
+                json={
+                    "action": "draft",
+                    "selection_revision": 1,
+                    "budget_limit": "0.75",
+                },
+                headers=WEB,
             )
         ).status_code == 404
     assert incubator.started == []
@@ -223,15 +229,23 @@ async def test_author_reviews_selection_before_saving_and_source_is_rechecked(
     base = f"/api/web/v1/knowbot-requests/{request.id}/workdraft"
     async with client() as c:
         c.cookies.set(WEB_SID, "member")
-        r = await c.post(
+        missing = await c.post(
             base + "/incubations",
             json={"action": "draft", "selection_revision": 1},
+            headers=WEB,
+        )
+        assert missing.status_code == 422
+        assert not repo.incubations
+        r = await c.post(
+            base + "/incubations",
+            json={"action": "draft", "selection_revision": 1, "budget_limit": "0.75"},
             headers=WEB,
         )
         assert r.status_code == 201, r.text
         view = r.json()["incubation"]
         url = base + "/incubations/" + view["incubation_id"]
         record = next(iter(repo.incubations.values()))
+        assert record.budget_limit == "0.75"
         assert (
             record.seed["selection_context"]["instructions"]["i1"]["digest"]
             == source["digest"]

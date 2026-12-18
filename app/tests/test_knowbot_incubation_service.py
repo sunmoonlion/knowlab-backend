@@ -136,7 +136,9 @@ FIRST = {
 
 async def _first_round(w: Wired):
     request = await w.request()
-    started = await w.inc.start(OWNER, str(request.id), action="draft")
+    started = await w.inc.start(
+        OWNER, str(request.id), budget_limit="20", action="draft"
+    )
     w.hand_back(started, FIRST)
     done = await w.inc.refresh(OWNER, str(request.id), str(started.id))
     return request, done
@@ -146,7 +148,9 @@ async def _first_round(w: Wired):
 @pytest.mark.asyncio
 async def test_a_draft_round_sends_the_six_answers_as_one_seed(w: Wired) -> None:
     request = await w.request()
-    record = await w.inc.start(OWNER, str(request.id), action="draft")
+    record = await w.inc.start(
+        OWNER, str(request.id), budget_limit="20", action="draft"
+    )
     assert (record.round, record.action, record.status) == (1, "draft", "queued")
     assert (record.budget_limit, record.timeout_seconds) == ("20", 3600)
     sent = w.incubator.started[0]
@@ -171,7 +175,7 @@ async def test_a_draft_round_sends_the_six_answers_as_one_seed(w: Wired) -> None
 @pytest.mark.asyncio
 async def test_skill_and_question_seeds_go_as_written(w: Wired) -> None:
     skill = await w.request(idea={"kind": "skill", "skill": "# 我的 skill\n先看三张表"})
-    await w.inc.start(OWNER, str(skill.id), action="draft")
+    await w.inc.start(OWNER, str(skill.id), budget_limit="20", action="draft")
     question = await w.request(
         idea={"kind": "question", "question": "这家公司未来三年的收入会怎样？"}
     )
@@ -192,6 +196,7 @@ async def test_revise_carries_the_instruction_the_step_and_the_workdraft(w) -> N
     record = await w.inc.start(
         OWNER,
         str(request.id),
+        budget_limit="20",
         action="revise",
         instruction="第 1 步拆成两步",
         step_id="a",
@@ -218,26 +223,44 @@ async def test_bad_starts_are_refused(w: Wired) -> None:
     request = await w.request()
     rid = str(request.id)
     with pytest.raises(BadRequestError):
-        await w.inc.start(OWNER, rid, action="revise")  # 改要一句话
+        await w.inc.start(OWNER, rid, budget_limit="20", action="revise")  # 改要一句话
     with pytest.raises(BadRequestError):
-        await w.inc.start(OWNER, rid, action="draft", instruction="x")
+        await w.inc.start(
+            OWNER, rid, budget_limit="20", action="draft", instruction="x"
+        )
     with pytest.raises(BadRequestError):
-        await w.inc.start(OWNER, rid, action="revise", instruction="x", step_id="nope")
+        await w.inc.start(
+            OWNER,
+            rid,
+            budget_limit="20",
+            action="revise",
+            instruction="x",
+            step_id="nope",
+        )
+    from uuid import uuid4
+
+    for amount in (None, "0", "0.00", "0.001", "NaN", "Infinity", "1e8"):
+        with pytest.raises(BadRequestError, match="CNY"):
+            await w.inc.start(OWNER, rid, action="draft", budget_limit=amount)
+    with pytest.raises(BadRequestError, match="author grant"):
+        await w.inc.start(
+            OWNER, rid, action="draft", budget_limit="1", platform_grant_id=uuid4()
+        )
     with pytest.raises(BadRequestError):
-        await w.inc.start(OWNER, rid, action="draft", budget_limit="0")
-    with pytest.raises(BadRequestError):
-        await w.inc.start(OWNER, rid, action="draft", environment_id=COMPUTER)
+        await w.inc.start(
+            OWNER, rid, budget_limit="20", action="draft", environment_id=COMPUTER
+        )
     with pytest.raises(NotFoundError):
-        await w.inc.start("someone-else", rid, action="draft")
+        await w.inc.start("someone-else", rid, budget_limit="20", action="draft")
     assert w.incubator.started == [] and w.repo.incubations == {}
 
 
 @pytest.mark.asyncio
 async def test_one_round_at_a_time_per_workdraft(w: Wired) -> None:
     request = await w.request()
-    await w.inc.start(OWNER, str(request.id), action="draft")
+    await w.inc.start(OWNER, str(request.id), budget_limit="20", action="draft")
     with pytest.raises(ConcurrencyConflictError) as caught:
-        await w.inc.start(OWNER, str(request.id), action="draft")
+        await w.inc.start(OWNER, str(request.id), budget_limit="20", action="draft")
     assert caught.value.code == "incubation_running"
     assert len(w.incubator.started) == 1
 
@@ -247,7 +270,7 @@ async def test_no_computer_is_a_conflict() -> None:
     w = Wired()  # 作者从没接入过电脑、没测过
     request = await w.request()
     with pytest.raises(ConcurrencyConflictError) as caught:
-        await w.inc.start(OWNER, str(request.id), action="draft")
+        await w.inc.start(OWNER, str(request.id), budget_limit="20", action="draft")
     assert caught.value.code == "author_has_no_computer"
     assert w.repo.incubations == {}
     found = await w.inc.computers(OWNER, str(request.id))
@@ -259,16 +282,16 @@ async def test_unconfigured_or_unreachable_knowbench(w: Wired) -> None:
     request = await w.request()
     w.incubator.on = False
     with pytest.raises(ServiceUnavailableError):
-        await w.inc.start(OWNER, str(request.id), action="draft")
+        await w.inc.start(OWNER, str(request.id), budget_limit="20", action="draft")
     assert w.repo.incubations == {}
     w.incubator.on, w.incubator.fail_start = True, True
     with pytest.raises(ServiceUnavailableError):
-        await w.inc.start(OWNER, str(request.id), action="draft")
+        await w.inc.start(OWNER, str(request.id), budget_limit="20", action="draft")
     (record,) = w.repo.incubations.values()
     assert record.status == "failed" and record.error is not None
     # 失败的不占着：可以再来一轮（第二轮）
     w.incubator.fail_start = False
-    again = await w.inc.start(OWNER, str(request.id), action="draft")
+    again = await w.inc.start(OWNER, str(request.id), budget_limit="20", action="draft")
     assert again.round == 2
 
 
@@ -284,7 +307,9 @@ async def test_lost_start_receipt_recovers_the_same_running_round(
         raise ServiceUnavailableError("reply lost", code="knowbench_unavailable")
 
     monkeypatch.setattr(w.incubator, "start", lose_reply)
-    recovered = await w.inc.start(OWNER, str(request.id), action="draft")
+    recovered = await w.inc.start(
+        OWNER, str(request.id), budget_limit="20", action="draft"
+    )
     assert recovered.status == "running"
     assert [req.incubation_id for req in w.incubator.started] == [recovered.run_id]
     assert len(w.repo.incubations) == 1
@@ -297,6 +322,7 @@ async def test_the_last_computer_is_the_later_of_test_and_round(w: Wired) -> Non
     record = await w.inc.start(
         OWNER,
         str(request.id),
+        budget_limit="20",
         action="draft",
         environment_id=other,
         workspace_root="/w2",
@@ -377,7 +403,9 @@ async def test_planning_suggestion_only_becomes_author_method_after_acceptance(w
     from tests.dynamic_method_fixtures import body
 
     request = await w.request()
-    record = await w.inc.start(OWNER, str(request.id), action="draft")
+    record = await w.inc.start(
+        OWNER, str(request.id), budget_limit="20", action="draft"
+    )
     planning = body()["planning"]
     w.hand_back(
         record,
@@ -543,7 +571,11 @@ async def test_answer_sources_cite_the_gap_and_publish_checks_new_refs(w) -> Non
     await w.questions.answer_as_user(OWNER, str(gap.id), AnswerIn(option_id="proposal"))
     # 第二轮：带上答过的缺口，答复是「按提议」
     second = await w.inc.start(
-        OWNER, rid, action="revise", instruction="把毛利率口径写进第 1 步"
+        OWNER,
+        rid,
+        budget_limit="20",
+        action="revise",
+        instruction="把毛利率口径写进第 1 步",
     )
     sent = w.incubator.started[-1]
     assert [a.model_dump() for a in sent.answers] == [
@@ -645,7 +677,9 @@ async def test_publish_refuses_a_tampered_idea_ref(w: Wired) -> None:
 @pytest.mark.asyncio
 async def test_cancel_and_listing(w: Wired) -> None:
     request = await w.request()
-    record = await w.inc.start(OWNER, str(request.id), action="draft")
+    record = await w.inc.start(
+        OWNER, str(request.id), budget_limit="20", action="draft"
+    )
     cancelled = await w.inc.cancel(OWNER, str(request.id), str(record.id))
     assert cancelled.status == "cancelled" and cancelled.finished_at is not None
     assert w.incubator.cancelled == [record.run_id]
@@ -668,7 +702,9 @@ async def test_cancel_and_listing(w: Wired) -> None:
 @pytest.mark.asyncio
 async def test_over_budget_and_waiting_are_kept(w: Wired) -> None:
     request = await w.request()
-    record = await w.inc.start(OWNER, str(request.id), action="draft")
+    record = await w.inc.start(
+        OWNER, str(request.id), budget_limit="20", action="draft"
+    )
     w.incubator.results[record.run_id] = IncubationResultV1.model_validate(
         {
             "contract": "knowbot-incubation/v1",
@@ -712,7 +748,7 @@ async def test_a_question_idea_and_a_skill_seed(w: Wired) -> None:
     with pytest.raises(BadRequestError):
         await w.works.seed_skill(OWNER, str(request.id), "  ")
     # 下一轮起草用的是新的这一版
-    await w.inc.start(OWNER, str(request.id), action="draft")
+    await w.inc.start(OWNER, str(request.id), budget_limit="20", action="draft")
     sent = w.incubator.started[-1]
     assert (sent.seed.kind, sent.seed.text) == ("skill", "# skill\n先看表")
 
@@ -721,7 +757,7 @@ async def test_a_question_idea_and_a_skill_seed(w: Wired) -> None:
 async def test_quote_from_six_question_heading_is_not_author_text(w):
     request = await w.request()
     rid = str(request.id)
-    record = await w.inc.start(OWNER, rid, action="draft")
+    record = await w.inc.start(OWNER, rid, budget_limit="20", action="draft")
     w.hand_back(
         record,
         {
@@ -748,7 +784,7 @@ async def test_answer_history_can_span_multiple_full_rounds(w):
     request = await w.request()
     rid = str(request.id)
     for total in (200, 1):
-        record = await w.inc.start(OWNER, rid, action="draft")
+        record = await w.inc.start(OWNER, rid, budget_limit="20", action="draft")
         w.hand_back(
             record,
             {
@@ -763,7 +799,9 @@ async def test_answer_history_can_span_multiple_full_rounds(w):
             await w.questions.answer_as_user(
                 OWNER, str(gap.id), AnswerIn(option_id="proposal")
             )
-    await w.inc.start(OWNER, rid, action="revise", instruction="继续按已答口径整理")
+    await w.inc.start(
+        OWNER, rid, budget_limit="20", action="revise", instruction="继续按已答口径整理"
+    )
     assert len(w.incubator.started[-1].answers) == 200
 
 

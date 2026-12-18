@@ -165,7 +165,7 @@ async def test_a_round_hands_over_the_recorded_formats(w: Wired) -> None:
         picks=["m-notes", MATERIAL],
         user_token=token,
     )
-    await w.inc.start(OWNER, str(request.id), action="draft")
+    await w.inc.start(OWNER, str(request.id), budget_limit="20", action="draft")
     (sent,) = w.incubator.started
     assert [f.name for f in sent.data_formats] == ["我的笔记.md", "2024 年报.pdf"]
     assert sent.data_formats[1].readings == ("pages", "text")
@@ -202,7 +202,7 @@ async def test_real_axes_reach_incubation_and_do_not_change_with_library(w: Wire
     assert picked.data_formats[MATERIAL]["tables"] == w.knowbase.tables[MATERIAL]
     assert picked.data_formats[MATERIAL]["description"]["language"] == "zh"
     w.knowbase.tables[MATERIAL] = []
-    await w.inc.start(OWNER, str(request.id), action="draft")
+    await w.inc.start(OWNER, str(request.id), budget_limit="20", action="draft")
     (sent,) = w.incubator.started
     assert sent.data_formats[0].tables[0].rows == ("收入",)
 
