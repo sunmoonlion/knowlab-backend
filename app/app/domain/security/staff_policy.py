@@ -154,15 +154,6 @@ ACTIONS = {
     "support_transfer": [
         "knowlab.support"
     ],
-    "billing_read": [
-        "knowlab.finance"
-    ],
-    "settlement": [
-        "knowlab.finance"
-    ],
-    "refund": [
-        "knowlab.finance"
-    ],
     "system_settings": [
         "knowlab.system"
     ],
@@ -202,4 +193,4 @@ PAGES = {
         "knowlab.delivery"
     ]
 }
-VERSION = "8facb50891347635b88178f51cbecd007d409d6f3cc266798fe64398fb79ec8e"
+VERSION = "2b17f624c978bd77ac495b0460d1cbd3f144d793a99227eab0c7ba499e03c036"
