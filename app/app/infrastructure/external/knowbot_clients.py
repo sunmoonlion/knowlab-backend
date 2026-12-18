@@ -290,12 +290,10 @@ class RuntimeTestClients:
         try:
             if not isinstance(body, dict) or set(body) != {"items"}:
                 raise ValueError("Invalid source catalog")
-            return {
-                "items": [
-                    FormalMethodSource.model_validate(item).model_dump(mode="json")
-                    for item in body["items"]
-                ]
-            }
+            items = [FormalMethodSource.model_validate(item) for item in body["items"]]
+            if any(item.browser and item.asset_id is not None for item in items):
+                raise ValueError("Browser catalog contains a private installation")
+            return {"items": [item.model_dump(mode="json") for item in items]}
         except (ValueError, TypeError) as exc:
             raise BadGatewayError(
                 "Invalid formal method source catalog", code="formal_sources_invalid"

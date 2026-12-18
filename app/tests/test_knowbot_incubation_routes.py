@@ -476,3 +476,93 @@ def test_author_receives_the_same_selection_shape_that_was_reviewed():
         handback={"selection": proposal},
     )
     validator.validate(incubation_view(record, [])["selection"])
+
+
+@pytest.mark.asyncio
+async def test_browser_step_rechecks_the_selected_target_without_an_author_account(
+    wired, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from app.application.services.formal_methods import FormalMethodService
+    from app.application.services.method_drafts import MethodDraftService
+    from tests.test_tool_variants_and_source_policy import _standardize_script_doc
+
+    svc, repo, _ = wired
+    methods = FormalMethodService(repo, svc.runtimes)
+    drafts = MethodDraftService(repo)
+    app.dependency_overrides[knowbot_routes.formal_service] = lambda: methods
+    app.dependency_overrides[knowbot_routes.draft_v2_service] = lambda: drafts
+    browser = dict(
+        location="cloud_browser",
+        action="read_once",
+        result_path="/results",
+        parameter="order",
+        input_label="Order",
+        submit_label="Find",
+        result_heading="Order ",
+        result_label="Date",
+        sends="order",
+        returns="received",
+        format="date",
+    )
+    identity = dict(
+        kind="mcp",
+        source="https://orders.example.test/orders",
+        entry="lookup",
+        version="2",
+        digest="sha256:" + "d" * 64,
+        browser=browser,
+    )
+    row = dict(**identity, asset_id=None, asset_revision=None, license_basis="reviewed")
+    lookup = AsyncMock(return_value={"items": [row]})
+    monkeypatch.setattr(svc.runtimes, "formal_method_sources", lookup, raising=False)
+    doc, _ = _standardize_script_doc()
+    procedure = dict(
+        doc["procedure"], implementation=dict(**identity, requirement_ids=[])
+    )
+    base = "/api/web/v1/method-drafts"
+    async with client() as c:
+        c.cookies.set(WEB_SID, "member")
+        original = (
+            await c.post(
+                base,
+                headers=WEB,
+                json={"method_kind": "tool", "title": "Check the delivery date"},
+            )
+        ).json()
+        url = f"{base}/{original['method_id']}"
+
+        async def save(impl, **kwargs):
+            return await c.patch(
+                url,
+                headers=WEB,
+                json={
+                    "elements": {"procedure": dict(procedure, implementation=impl)},
+                    "revision": original["revision"],
+                    "confirm_paths": ["element:procedure"],
+                    **kwargs,
+                },
+            )
+
+        current = procedure["implementation"]
+        assert (
+            await save({k: v for k, v in current.items() if k != "browser"})
+        ).status_code == 409
+        assert (
+            await save(dict(current, browser=dict(browser, result_path="/changed")))
+        ).status_code == 409
+        assert (
+            await save(dict(current, browser=dict(browser, cookie="forbidden")))
+        ).status_code == 400
+        assert (
+            await save(current, installation=[original["method_id"], 1])
+        ).status_code == 409
+        lookup.return_value = {"items": [dict(row, license_basis="pending")]}
+        assert (await save(current)).status_code == 409
+        lookup.return_value = {"items": [row]}
+        saved = await save(current)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["source"] == row
+        assert saved.json()["revision"] == original["revision"] + 1
+        assert (await c.get(url, headers=WEB)).json()["source"] == row

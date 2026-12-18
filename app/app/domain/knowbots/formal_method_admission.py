@@ -15,6 +15,7 @@ from app.domain.knowbots.formal_method import (
     CallerValue,
     Digest,
     FormalMethodDefinition,
+    ImplementationIdentity,
     MethodRef,
     MethodVariantBinding,
     Orchestration,
@@ -58,23 +59,9 @@ class SkillDeliveryTerms(Strict):
     ] = Field(max_length=16)
 
 
-class FormalMethodSource(Strict):
+class FormalMethodSource(ImplementationIdentity):
     asset_id: UUID | None
     asset_revision: int | None = Field(ge=1, strict=True)
-    kind: Literal[
-        "platform",
-        "mcp",
-        "a2a",
-        "skill_instruction",
-        "skill_script",
-        "service_function",
-        "registered_script",
-        "registered_instruction",
-    ]
-    source: Text
-    version: Text
-    digest: Digest
-    entry: Text
     license_basis: Text
     delivery_terms: SkillDeliveryTerms | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -116,7 +103,12 @@ class FormalMethodSource(Strict):
             if self.asset_id is not None or self.asset_revision is not None:
                 raise ValueError("This implementation does not name an installed asset")
         elif self.asset_id is None or self.asset_revision is None:
-            raise ValueError("Installed sources require the exact asset revision")
+            if (
+                self.browser is None
+                or self.asset_id is not None
+                or self.asset_revision is not None
+            ):
+                raise ValueError("Installed sources require the exact asset revision")
         return self
 
     @property
@@ -179,10 +171,7 @@ class FormalMethodDraft(Strict):
             if self.source is None:
                 raise ValueError("A direct method must pin its implementation source")
             impl = self.definition.procedure.implementation
-            if any(
-                getattr(impl, key) != getattr(self.source, key)
-                for key in ("kind", "source", "version", "digest", "entry")
-            ):
+            if not impl.matches(self.source):
                 raise ValueError("Implementation differs from the pinned source")
         elif self.source is not None:
             raise ValueError(
@@ -207,7 +196,9 @@ class FormalMethodDraft(Strict):
             or proc.has_artifact_guard
             or proc.max_replans != 0
             or any(
-                not s.always_required or len(s.candidates) != 1 or s.on_failure != "fail"
+                not s.always_required
+                or len(s.candidates) != 1
+                or s.on_failure != "fail"
                 for s in proc.steps
             )
         ):
@@ -219,7 +210,9 @@ class FormalMethodDraft(Strict):
             raise ValueError("Variant exports must come from its target tool step")
         if self.variant.variant_kind == "direct":
             if len(proc.steps) != 1 or target_step.depends_on:
-                raise ValueError("Direct variant must contain only the target tool step")
+                raise ValueError(
+                    "Direct variant must contain only the target tool step"
+                )
             for inp in target_step.inputs.values():
                 if not isinstance(inp.binding, CallerValue):
                     raise ValueError(

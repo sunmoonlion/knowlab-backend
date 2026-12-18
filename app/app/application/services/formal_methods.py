@@ -30,6 +30,7 @@ from app.application.services.knowbot_workdraft import (
 from app.domain.knowbots.delivery import output_findings
 from app.domain.knowbots.formal_method import (
     FormalMethodDefinition,
+    ImplementationRef,
     MethodRef,
     MethodVariantBinding,
     Orchestration,
@@ -401,6 +402,12 @@ class FormalMethodService:
 
     @staticmethod
     def _resource_version(implementation, installation, catalog):
+        try:
+            requested = ImplementationRef.model_validate(implementation)
+        except ValueError as exc:
+            raise BadRequestError(
+                "Invalid implementation reference", code="formal_method_invalid"
+            ) from exc
         matches = []
         for row in catalog["items"]:
             candidate = FormalMethodSource.model_validate(row)
@@ -411,12 +418,9 @@ class FormalMethodService:
                 if candidate.asset_id is not None
                 else None
             )
-            if asset != installation or not isinstance(implementation, dict):
+            if asset != installation or (candidate.browser and asset is not None):
                 continue
-            if all(
-                implementation.get(field) == getattr(candidate, field)
-                for field in ("kind", "source", "version", "digest", "entry")
-            ):
+            if requested.matches(candidate):
                 matches.append(candidate)
         if len(matches) != 1:
             raise ConcurrencyConflictError(
