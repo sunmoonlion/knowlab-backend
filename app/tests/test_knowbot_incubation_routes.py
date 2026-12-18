@@ -127,8 +127,20 @@ async def test_method_directory_uses_logged_in_owner_before_and_during_incubatio
     from app.application.services.formal_methods import FormalMethodService
 
     svc, repo, _ = wired
+    from app.application.services.method_drafts import (
+        CreateMethodDraftIn,
+        MethodDraftService,
+    )
+
     request = await _mine(svc)
     foreign = await _mine(svc, "another-owner")
+    drafts = MethodDraftService(repo)
+    tool = CreateMethodDraftIn(title="First", method_kind="tool")
+    own = await drafts.create(OWNER, tool)
+    other = await drafts.create("another-owner", tool)
+    expert = await drafts.create(OWNER, CreateMethodDraftIn(title="Expert"))
+    resources = "/api/web/v1/method-drafts/{method_id}/resources?revision={revision}"
+    url = resources.format(**own)
     sources = AsyncMock(return_value={"items": []})
     tools = AsyncMock(return_value={"items": [], "next": None})
     monkeypatch.setattr(svc.runtimes, "formal_method_sources", sources, raising=False)
@@ -138,12 +150,32 @@ async def test_method_directory_uses_logged_in_owner_before_and_during_incubatio
     )
     async with client() as c:
         home = "/api/web/v1/method-directory"
-        assert (await c.get(home + "/sources")).status_code == 401
+        assert (await c.get(url)).status_code == 401
         c.cookies.set(WEB_SID, "member")
         draft = f"/api/web/v1/knowbot-requests/{request.id}"
-        for url in (home + "/sources", draft + "/formal-method-sources"):
-            assert (await c.get(url)).status_code == 200
-            sources.assert_awaited_with("knowbench", OWNER)
+        assert (await c.get(home + "/sources")).status_code == 404
+        assert (await c.get(draft + "/formal-method-sources")).status_code == 404
+        for kind in ("script", "instruction"):
+            rejected = await c.put(
+                f"{home}/sources/{request.id}/versions/1",
+                headers=WEB,
+                json={"kind": kind, "name": "old", "content": "retired"},
+            )
+            assert rejected.status_code == 404
+        for row in (other, expert):
+            assert (await c.get(resources.format(**row))).status_code == 404
+        stale = {**own, "revision": own["revision"] + 1}
+        assert (await c.get(resources.format(**stale))).status_code == 409
+        sources.assert_not_awaited()
+        assert (await c.get(url)).status_code == 200
+        sources.assert_awaited_once_with("knowbench", OWNER)
+
+        async def retire_during_lookup(*args):
+            await drafts.delete(OWNER, own["method_id"], own["revision"])
+            return {"items": []}
+
+        sources.side_effect = retire_during_lookup
+        assert (await c.get(url)).status_code == 404
         for url in (home + "/shared-tools", draft + "/incubation-tools"):
             assert (await c.get(url)).status_code == 200
             tools.assert_awaited_with(
@@ -155,11 +187,6 @@ async def test_method_directory_uses_logged_in_owner_before_and_during_incubatio
             await c.get(retired, params={"digest": "sha256:" + "a" * 64})
         ).status_code == 404
         tools.assert_not_awaited()
-        assert (
-            await c.get(
-                f"/api/web/v1/knowbot-requests/{foreign.id}/formal-method-sources"
-            )
-        ).status_code == 404
         browse = AsyncMock(
             return_value={"items": [], "categories": [], "total": 0, "next": None}
         )
@@ -175,6 +202,76 @@ async def test_method_directory_uses_logged_in_owner_before_and_during_incubatio
             {"kind": "tool", "offset": 0, "category": "data.lookup"},
         )
         assert sources.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_binding_checks_the_exact_center_version_and_only_the_edited_field(
+    wired, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from app.application.services.formal_methods import FormalMethodService
+    from app.application.services.method_drafts import (
+        MethodDraftService,
+    )
+    from tests.test_tool_variants_and_source_policy import _standardize_script_doc
+
+    svc, repo, _ = wired
+    methods = FormalMethodService(repo, svc.runtimes)
+    drafts = MethodDraftService(repo)
+    app.dependency_overrides[knowbot_routes.formal_service] = lambda: methods
+    app.dependency_overrides[knowbot_routes.draft_v2_service] = lambda: drafts
+    lookup = AsyncMock()
+    monkeypatch.setattr(svc.runtimes, "formal_method_sources", lookup, raising=False)
+    doc, source = _standardize_script_doc()
+    procedure = doc["procedure"]
+    base = "/api/web/v1/method-drafts"
+    body = {"method_kind": "tool", "title": "Test procedure"}
+    async with client() as c:
+        c.cookies.set(WEB_SID, "member")
+        assert (
+            await c.post(base, headers=WEB, json={**body, "source": source})
+        ).status_code == 422
+        original = (await c.post(base, headers=WEB, json=body)).json()
+        url = f"{base}/{original['method_id']}"
+        edit = {
+            "revision": original["revision"],
+            "elements": {"procedure": procedure},
+            "confirm_paths": ["element:procedure"],
+        }
+
+        async def save(**changes):
+            return await c.patch(url, headers=WEB, json={**edit, **changes})
+
+        assert (await save(source=source)).status_code == 422
+        assert (await save(confirm_paths=["capability.purpose"])).status_code == 400
+        assert (
+            await save(elements={"title": "unrelated", "procedure": procedure})
+        ).status_code == 400
+        lookup.assert_not_awaited()
+        for items in (
+            [],
+            [{**source, "version": "2"}],
+            [{**source, "digest": "sha256:" + "3" * 64}],
+            [source, source],
+        ):
+            lookup.return_value = {"items": items}
+            assert (await save()).status_code == 409
+        lookup.return_value = {"items": [source]}
+        assert (await save(installation=[source["source"], 1])).status_code == 409
+        bound = await save()
+        assert bound.status_code == 200, bound.text
+        updated = bound.json()
+        assert updated["revision"] == original["revision"] + 1
+        assert updated["source"] == source
+        assert (
+            updated["draft_contract"]["unconfirmed_paths"]
+            == original["draft_contract"]["unconfirmed_paths"]
+        )
+        lookup.reset_mock()
+        assert (await save()).status_code == 409
+        lookup.assert_not_awaited()
+        assert (await c.get(url)).json()["source"] == source
 
 
 @pytest.mark.asyncio

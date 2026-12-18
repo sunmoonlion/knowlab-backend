@@ -1310,32 +1310,6 @@ class FakeRuntime:
         self.answers.append((run_id, answers))
         return self.results.get(run_id, result(run_id, "running"))
 
-    async def register_formal_method_source(
-        self,
-        runtime: str,
-        subject: str,
-        source_id: str,
-        version: int,
-        payload: dict[str, Any],
-    ) -> dict[str, Any]:
-        import hashlib
-
-        content = str(payload.get("content", ""))
-        kind = payload.get("kind", "script")
-        digest = "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
-        return {
-            "asset_id": None,
-            "asset_revision": None,
-            "kind": "registered_script"
-            if kind == "script"
-            else "registered_instruction",
-            "source": str(source_id),
-            "version": str(version),
-            "digest": digest,
-            "entry": str(payload.get("name", "inline")),
-            "license_basis": "owner",
-        }
-
 
 class FakeIncubator:
     """假的 knowbench 孵化：按 incubation_id 记下交来的；start 回 queued，之后的结果由

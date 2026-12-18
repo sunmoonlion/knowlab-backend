@@ -237,16 +237,6 @@ async def test_method_draft_v2_c_l1_provenance_handoff_and_fractal_gap_roundtrip
     assert seeded["provenance_verified"] is True
     assert seeded["sources"]["element:declaration"]["kind"] == "user_confirmed"
 
-    # Inline source proxy registers script source outside DB transaction.
-    registered_src = await methods.register_source(
-        OWNER,
-        str(uuid4()),
-        1,
-        {"kind": "script", "name": "calc.py", "content": "print('ok')\n"},
-    )
-    assert registered_src["kind"] == "registered_script"
-    assert registered_src["license_basis"] == "owner"
-
 
 @pytest.mark.asyncio
 async def test_public_expert_allows_same_owner_verified_private_script_leaf():

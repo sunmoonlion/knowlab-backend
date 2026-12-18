@@ -1023,15 +1023,6 @@ class RuntimeTestClient(Protocol):
         self, runtime: str, subject: str
     ) -> dict[str, Any]: ...
 
-    async def register_formal_method_source(
-        self,
-        runtime: str,
-        subject: str,
-        source_id: str,
-        version: int,
-        payload: dict[str, Any],
-    ) -> dict[str, Any]: ...
-
     async def submit_formal_method_validation(
         self, runtime: str, request: Any
     ) -> dict[str, Any]: ...

@@ -7,7 +7,7 @@ browser evidence IDs nor legacy expert test results confer formal admission.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from app.application.errors.exceptions import (
@@ -40,6 +40,7 @@ from app.domain.knowbots.formal_method_admission import (
     CONTRACT,
     GOVERNANCE_CHECKS,
     FormalMethodRegistrationResult,
+    FormalMethodSource,
     FormalMethodValidationReceipt,
     FormalMethodValidationRequest,
     FormalMethodValidationResult,
@@ -131,6 +132,10 @@ def admitted_definition(
             "This version is not an admitted formal method",
             code="formal_method_unadmitted",
         ) from exc
+
+
+if TYPE_CHECKING:
+    from app.application.services.method_drafts import StudioEdit
 
 
 class FormalMethodService:
@@ -328,34 +333,97 @@ class FormalMethodService:
             request = await self.workdrafts._request(owner, request_id)
         return await self.runtimes.planning_capabilities(request.runtime)
 
-    async def sources(
-        self, owner: str, request_id: str | None = None
+    async def tool_resources(
+        self, owner: str, method_id: str, revision: int
     ) -> dict[str, Any]:
-        runtime = "knowbench"
-        if request_id is not None:
-            async with self.repo.transaction():
-                request = await self.workdrafts._request(owner, request_id)
-                runtime = request.runtime
-        return await self.runtimes.formal_method_sources(runtime, owner)
+        from app.application.services.method_drafts import MethodDraftService
 
-    async def register_source(
-        self,
-        owner: str,
-        source_id: str,
-        version: int,
-        payload: dict[str, Any],
-        *,
-        request_id: str | None = None,
+        drafts = MethodDraftService(self.repo)
+        await drafts.check_page(owner, method_id, revision, "tool")
+        catalog = await self.runtimes.formal_method_sources("knowbench", owner)
+        await drafts.check_page(owner, method_id, revision, "tool")
+        return catalog
+
+    async def edit_from_studio(
+        self, owner: str, method_id: str, body: StudioEdit
     ) -> dict[str, Any]:
-        sid = parse_id(source_id, "source")
-        runtime = "knowbench"
-        if request_id is not None:
-            async with self.repo.transaction():
-                request = await self.workdrafts._request(owner, request_id)
-                runtime = request.runtime
-        return await self.runtimes.register_formal_method_source(
-            runtime, owner, str(sid), version, payload
+        from app.application.services.method_drafts import (
+            MethodDraftService,
+            PatchMethodDraftIn,
         )
+
+        source = None
+        drafts = MethodDraftService(self.repo)
+        if "unconfirmed_paths" in body.elements:
+            raise BadRequestError(
+                "Use confirmation paths", code="method_element_readonly"
+            )
+        if "procedure" in body.elements:
+            if (
+                set(body.elements) != {"procedure"}
+                or set(body.confirm_paths) - {"element:procedure"}
+                or body.allowed_callers is not None
+            ):
+                raise BadRequestError(
+                    "Save only the current procedure", code="method_element_readonly"
+                )
+            procedure = body.elements["procedure"]
+            if not isinstance(procedure, dict):
+                raise BadRequestError(
+                    "A procedure is required", code="formal_method_invalid"
+                )
+            if procedure.get("kind") == "direct":
+                catalog = await self.tool_resources(owner, method_id, body.revision)
+                source = self._resource_version(
+                    procedure.get("implementation"), body.installation, catalog
+                )
+            else:
+                await drafts.check_page(owner, method_id, body.revision, "expert")
+        elif "element:procedure" in body.confirm_paths:
+            raise BadRequestError(
+                "Review the procedure first", code="method_element_readonly"
+            )
+        if source is None and body.installation is not None:
+            raise BadRequestError(
+                "Unexpected installation", code="formal_method_invalid"
+            )
+        return await drafts.patch(
+            owner,
+            method_id,
+            PatchMethodDraftIn(
+                revision=body.revision,
+                elements=body.elements,
+                confirm_paths=body.confirm_paths,
+                allowed_callers=body.allowed_callers,
+                source=source,
+            ),
+        )
+
+    @staticmethod
+    def _resource_version(implementation, installation, catalog):
+        matches = []
+        for row in catalog["items"]:
+            candidate = FormalMethodSource.model_validate(row)
+            if candidate.license_basis == "pending":
+                continue
+            asset = (
+                (candidate.asset_id, candidate.asset_revision)
+                if candidate.asset_id is not None
+                else None
+            )
+            if asset != installation or not isinstance(implementation, dict):
+                continue
+            if all(
+                implementation.get(field) == getattr(candidate, field)
+                for field in ("kind", "source", "version", "digest", "entry")
+            ):
+                matches.append(candidate)
+        if len(matches) != 1:
+            raise ConcurrencyConflictError(
+                "Select a currently available resource version",
+                code="method_resource_changed",
+            )
+        return matches[0]
 
     async def test_suite(
         self, owner: str, request_id: str, suite_id: str, version: int

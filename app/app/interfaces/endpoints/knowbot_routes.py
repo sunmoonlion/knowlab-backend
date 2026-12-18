@@ -78,9 +78,9 @@ from app.application.services.method_drafts import (
     HandoffSeedIn,
     InjectSharedSupplyIn,
     MethodDraftService,
-    PatchMethodDraftIn,
     RebindVariantsIn,
     SpawnGapChildIn,
+    StudioEdit,
 )
 from app.bootstrap.knowbots import (
     formal_method_service,
@@ -1337,41 +1337,6 @@ async def browse_directory(
     )
 
 
-@web_router.get("/method-directory/sources")
-async def directory_sources(principal: User, methods: FormalMethods):
-    return _ok(await methods.sources(principal.subject))
-
-
-class InlineSourceRegistrationIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["script", "instruction"]
-    name: str = Field(min_length=1, max_length=200)
-    content: str = Field(min_length=1, max_length=262144)
-    request_id: UUID | None = None
-
-
-@web_router.put("/method-directory/sources/{source_id}/versions/{version}")
-async def register_directory_source(
-    principal: User,
-    methods: FormalMethods,
-    source_id: ItemId,
-    version: Annotated[int, Path(ge=1, le=2147483647)],
-    body: InlineSourceRegistrationIn,
-) -> JSONResponse:
-    item = await methods.register_source(
-        principal.subject,
-        source_id,
-        version,
-        {
-            "kind": body.kind,
-            "name": body.name,
-            "content": body.content,
-        },
-        request_id=str(body.request_id) if body.request_id else None,
-    )
-    return _ok({"source": item})
-
-
 @web_router.get("/slot-vocabulary")
 async def slot_vocabulary(_: User) -> JSONResponse:
     from app.domain.knowbots.slot_vocabulary import SLOT_MEANING_CATALOG
@@ -1454,10 +1419,10 @@ async def delete_method_draft(
 async def patch_method_draft(
     principal: User,
     method_id: ItemId,
-    body: PatchMethodDraftIn,
-    drafts: MethodDrafts,
+    body: StudioEdit,
+    methods: FormalMethods,
 ) -> JSONResponse:
-    return _ok(await drafts.patch(principal.subject, method_id, body))
+    return _ok(await methods.edit_from_studio(principal.subject, method_id, body))
 
 
 @web_router.post("/method-drafts/{method_id}/runtime-anchor")
@@ -1533,11 +1498,14 @@ async def directory_shared_tools(
     )
 
 
-@web_router.get("/knowbot-requests/{request_id}/formal-method-sources")
-async def formal_sources(
-    principal: User, methods: FormalMethods, request_id: ItemId
+@web_router.get("/method-drafts/{method_id}/resources")
+async def tool_resources(
+    principal: User,
+    methods: FormalMethods,
+    method_id: ItemId,
+    revision: Annotated[int, Query(ge=0)],
 ) -> JSONResponse:
-    return _ok(await methods.sources(principal.subject, request_id))
+    return _ok(await methods.tool_resources(principal.subject, method_id, revision))
 
 
 class IncubationAssetSelection(BaseModel):
