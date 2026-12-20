@@ -39,6 +39,40 @@ def validate_request(command: dict[str, Any]) -> None:
 def _matches(
     action: str, result: dict[str, Any] | None, command: dict[str, Any], candidate: str
 ) -> bool:
+    if action == "explanation":
+        body = command["body"]
+        request = body.get("approval", body)
+        op = request["operation_id"]
+        if result is None:
+            return body["action"] == "check" and op is None
+        receipt = result.get("receipt")
+        return (
+            result.get("draft_id") == candidate
+            and "offer" in result
+            and (op is None or op == result["operation_id"])
+            and all(
+                request[key] == result[key]
+                for key in ("stamp", "revision", "first_line", "last_line")
+                if key in request
+            )
+            and ("basis" not in request or request["basis"] == result["offer"]["basis"])
+            and (
+                not receipt
+                or (
+                    receipt["draft_id"] == candidate
+                    and receipt["action"] == "explain"
+                    and all(
+                        receipt[key] == result[key]
+                        for key in (
+                            "operation_id",
+                            "revision",
+                            "first_line",
+                            "last_line",
+                        )
+                    )
+                )
+            )
+        )
     if result is None:
         return action in ("open", "check_adoption", "trials", "suggestions")
     body = command.get("body", {})
