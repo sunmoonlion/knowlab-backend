@@ -246,6 +246,18 @@ async def test_binding_checks_the_exact_center_version_and_only_the_edited_field
             "dependencies": [],
             "contract_digest": "sha256:" + "a" * 64,
             "name": "财报原文",
+            "program_access": dict(
+                requirement_id="program-execute",
+                capability_ref="isolated-script",
+                version="1",
+                operations=["execute"],
+                resources=[],
+                data_transfer=dict(
+                    destination="https://sandbox.example.test",
+                    argument_fields=["text"],
+                    purpose="标准化",
+                ),
+            ),
             "purpose": "标准化",
             "input_schema": fields(procedure["inputs"]),
             "output_schema": fields(procedure["outputs"]),
@@ -305,6 +317,20 @@ async def test_binding_checks_the_exact_center_version_and_only_the_edited_field
         assert (await save(installation=[source["source"], 1])).status_code == 409
         assert (await save()).status_code == 409
         edit["program_contract_digest"] = info["contract_digest"]
+        assert (await save()).status_code == 409
+        access = info["program_access"]
+        edit["program_access"] = access
+        procedure["implementation"]["requirement_ids"] = [access["requirement_id"]]
+        transfer = {
+            **access["data_transfer"],
+            "destination": "https://other.example.test",
+        }
+        assert (
+            await save(program_access={**access, "data_transfer": transfer})
+        ).status_code == 409
+        inspected.return_value = program.model_copy(update={"program_access": None})
+        assert (await save()).status_code == 409
+        inspected.return_value = program
         for change in [
             {"inputs": {"query": procedure["inputs"]["text"]}},
             {"outputs": {}},
@@ -332,6 +358,16 @@ async def test_binding_checks_the_exact_center_version_and_only_the_edited_field
         updated = bound.json()
         assert updated["revision"] == original["revision"] + 1
         assert updated["source"] == source
+        assert updated["draft_contract"]["access_ceiling"] == [access]
+        assert (
+            await save(
+                revision=updated["revision"],
+                elements={"access_ceiling": []},
+                confirm_paths=[],
+                program_contract_digest=None,
+                program_access=None,
+            )
+        ).status_code == 400
         assert (
             updated["draft_contract"]["unconfirmed_paths"]
             == original["draft_contract"]["unconfirmed_paths"]

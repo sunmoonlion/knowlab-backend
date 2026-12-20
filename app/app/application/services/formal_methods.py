@@ -74,8 +74,12 @@ from app.domain.knowbots.formal_method_plan import (
     review_group,
     select_plan,
 )
+from app.domain.knowbots.program_binding import (
+    has_program,
+    managed_program_access,
+    verify_direct_ports,
+)
 from app.domain.knowbots.program_binding import preview as preview_program
-from app.domain.knowbots.program_binding import verify_direct_ports
 from app.domain.knowbots.workdraft import (
     orchestration_gaps,
 )
@@ -139,6 +143,7 @@ def admitted_definition(
 
 if TYPE_CHECKING:
     from app.application.services.method_drafts import PatchMethodDraftIn, StudioEdit
+    from app.domain.knowbots.formal_method import MethodDraftV2
 
 
 class FormalMethodService:
@@ -339,13 +344,19 @@ class FormalMethodService:
     async def tool_resources(
         self, owner: str, method_id: str, revision: int
     ) -> dict[str, Any]:
+        catalog, _ = await self._reviewed_resources(owner, method_id, revision)
+        return catalog
+
+    async def _reviewed_resources(
+        self, owner: str, method_id: str, revision: int
+    ) -> tuple[dict[str, Any], MethodDraftV2]:
         from app.application.services.method_drafts import MethodDraftService
 
         drafts = MethodDraftService(self.repo)
         await drafts.check_page(owner, method_id, revision, "tool")
         catalog = await self.runtimes.formal_method_sources("knowbench", owner)
-        await drafts.check_page(owner, method_id, revision, "tool")
-        return catalog
+        prior = await drafts.check_page(owner, method_id, revision, "tool")
+        return catalog, prior
 
     async def tool_program(
         self,
@@ -385,6 +396,15 @@ class FormalMethodService:
 
         source = None
         drafts = MethodDraftService(self.repo)
+        elements = dict(body.elements)
+        confirmations = body.confirm_paths
+        if "access_ceiling" in elements or "element:access_ceiling" in confirmations:
+            prior = await drafts.check_page(owner, method_id, body.revision, None)
+            if has_program(prior):
+                raise BadRequestError(
+                    "Review permissions with the program",
+                    code="method_element_readonly",
+                )
         if "unconfirmed_paths" in body.elements:
             raise BadRequestError(
                 "Use confirmation paths", code="method_element_readonly"
@@ -404,7 +424,9 @@ class FormalMethodService:
                     "A procedure is required", code="formal_method_invalid"
                 )
             if procedure.get("kind") == "direct":
-                catalog = await self.tool_resources(owner, method_id, body.revision)
+                catalog, prior = await self._reviewed_resources(
+                    owner, method_id, body.revision
+                )
                 source = self._resource_version(
                     procedure.get("implementation"), body.installation, catalog
                 )
@@ -417,13 +439,22 @@ class FormalMethodService:
                         source.digest,
                     )
                     if (
-                        program.entry != source.entry
+                        program.program_access is None
+                        or program.program_access != body.program_access
+                        or procedure["implementation"].get("requirement_ids")
+                        != [program.program_access.requirement_id]
+                        or (prior.access_ceiling and not managed_program_access(prior))
+                        or program.entry != source.entry
                         or program.contract_digest != body.program_contract_digest
                     ):
                         raise ConcurrencyConflictError(
                             "Review the current program interface",
                             code="method_resource_changed",
                         )
+                    elements["access_ceiling"] = [
+                        program.program_access.model_dump(mode="json")
+                    ]
+                    confirmations += ("element:access_ceiling",)
                     try:
                         verify_direct_ports(program, procedure)
                     except ValueError as exc:
@@ -431,13 +462,15 @@ class FormalMethodService:
                             "Check the program inputs and results",
                             code="program_interface_mismatch",
                         ) from exc
+                elif managed_program_access(prior):
+                    elements["access_ceiling"] = []
             else:
                 await drafts.check_page(owner, method_id, body.revision, "expert")
         elif "element:procedure" in body.confirm_paths:
             raise BadRequestError(
                 "Review the procedure first", code="method_element_readonly"
             )
-        if body.program_contract_digest and (
+        if (body.program_contract_digest or body.program_access is not None) and (
             source is None or source.kind != "registered_script"
         ):
             raise BadRequestError(
@@ -449,8 +482,8 @@ class FormalMethodService:
             )
         return PatchMethodDraftIn(
             revision=body.revision,
-            elements=body.elements,
-            confirm_paths=body.confirm_paths,
+            elements=elements,
+            confirm_paths=confirmations,
             allowed_callers=body.allowed_callers,
             source=source,
         )
@@ -525,6 +558,15 @@ class FormalMethodService:
                 case is None
                 or row.repetition > case.repetitions
                 or row.caller != case.caller
+                or (
+                    row.program_trace is not None
+                    and not row.program_trace.matches(case.input)
+                )
+                or (
+                    case.input.program_excerpt
+                    and row.status == "passed"
+                    and not row.program_trace
+                )
             ):
                 raise BadGatewayError(
                     "Execution case differs from the frozen suite",

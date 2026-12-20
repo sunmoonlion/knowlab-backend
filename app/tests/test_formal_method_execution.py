@@ -207,8 +207,24 @@ async def prepared(repo=None, runtime=None, *, caller="host", carrier="mcp"):
         body["definition"]["procedure"]["ai_role"] = "executor"
         body["definition"]["procedure"]["max_model_turns"] = 1
     body["source"].update(kind=carrier, asset_id=str(uuid4()), asset_revision=1)
+    if carrier == "registered_script":
+        source_id = str(uuid4())
+        body["source"].update(source=source_id, asset_id=None, asset_revision=None)
+        procedure = body["definition"]["procedure"]
+        procedure["implementation"]["source"] = source_id
+        procedure.update(
+            ai_role="executor",
+            max_model_turns=1,
+            program_extraction={"anchors": {"value": "数量"}},
+        )
     await save_studio_method(repo, OWNER, str(intake.request_id), mid, 1, body)
     spec = execution()
+    if carrier == "registered_script":
+        spec["suite"]["cases"][0]["input"] = {
+            "values": {},
+            "program_excerpt": {"reference": "receipt", "text": "数量：3"},
+        }
+        spec["model_probe"] = {"max_turns": 1, "max_method_calls": 1}
     if caller == "model":
         spec["suite"]["cases"][0]["caller"] = "model"
         spec["suite"]["cases"][0]["input"]["model_prompt"] = (
@@ -223,7 +239,7 @@ async def prepared(repo=None, runtime=None, *, caller="host", carrier="mcp"):
             "execution": spec,
         }
     )
-    if caller == "model" or carrier == "skill_instruction":
+    if caller == "model" or carrier in ("skill_instruction", "registered_script"):
         command = await reviewed(service, mid, command)
     return repo, runtime, service, mid, command
 
@@ -253,6 +269,43 @@ async def test_model_confirmation_freezes_only_the_run_and_recovers_without_disp
     assert await service.execute(OWNER, str(mid), current) == original
     assert runtime.calls == 1
     assert all("credential_id" not in str(suite) for suite in repo.suites.values())
+
+
+@pytest.mark.asyncio
+async def test_host_program_requires_exact_approved_excerpt_and_one_executor_turn():
+    repo, runtime = ExecutionRepository(), ExecutionRuntime()
+    _, _, service, mid, command = await prepared(
+        repo, runtime, carrier="registered_script"
+    )
+    assert not repo.bindings and not runtime.calls
+    with pytest.raises(ConcurrencyConflictError):
+        await service.execute(
+            OWNER, str(mid), command.model_copy(update={"selection": None})
+        )
+    original = await service.execute(OWNER, str(mid), command)
+    assert await service.execute(OWNER, str(mid), command) == original
+    assert runtime.calls == 1
+    proposal = runtime.submitted[command.run_id]
+    assert proposal.draft.allowed_callers == ("host",)
+    assert proposal.execution.suite.cases[0].uses_probe
+    assert proposal.execution.suite.cases[0].input.values == {}
+    assert proposal.execution.models is not None
+    payload = proposal.model_dump(mode="json", by_alias=True)
+    for patch in (
+        {"max_model_turns": 0, "ai_role": "not_required"},
+        {"max_model_turns": 2},
+        {"program_extraction": {"anchors": {"unknown": "数量"}}},
+        {"program_extraction": {"anchors": {"value": "  "}}},
+        {"program_extraction": {"anchors": {"value": "字段:值"}}},
+        {"program_extraction": None},
+    ):
+        altered = copy.deepcopy(payload)
+        altered["draft"]["definition"]["procedure"].update(patch)
+        with pytest.raises(ValidationError):
+            FormalMethodExecutionRequest.model_validate(altered)
+    payload["draft"]["allowed_callers"] = ["model"]
+    with pytest.raises(ValidationError, match="Only the host"):
+        FormalMethodExecutionRequest.model_validate(payload)
 
 
 @pytest.mark.asyncio

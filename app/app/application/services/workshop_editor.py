@@ -14,6 +14,8 @@ from app.application.services.formal_methods import FormalMethodService
 from app.application.services.knowbot_service import parse_id
 from app.application.services.method_drafts import MethodDraftService, StudioEdit
 from app.application.services.workshop_contract import validate_request
+from app.domain.knowbots.managed_capabilities_generated import AccessRequirement
+from app.domain.knowbots.program_binding import managed_program_access
 from app.domain.knowbots.tool_candidate import (
     AdoptProgram,
     EditProgram,
@@ -113,6 +115,8 @@ class WorkshopEditor:
             rendered = _view(row, result)
             if action == "candidate" and result:
                 rendered.update(candidate_ports(result, draft))
+                rendered["result"] = dict(result)
+                rendered["program_access"] = rendered["result"].pop("program_access")
             return rendered
 
     async def _review(self, row: ToolCandidate, request: AdoptProgram):
@@ -126,6 +130,11 @@ class WorkshopEditor:
             ),
         )
         if not candidate or candidate["source"]["digest"] != request.digest:
+            raise _changed()
+        if not candidate.get("program_access") or (
+            AccessRequirement.model_validate(candidate["program_access"])
+            != request.binding.program_access
+        ):
             raise _changed()
         try:
             request.binding.check(candidate["source"]["program_contract"])
@@ -157,12 +166,14 @@ class WorkshopEditor:
     async def adopt(self, request: AdoptProgram):
         intent = request.model_dump(mode="json", by_alias=True)
         async with self.repo.transaction():
-            page, existing, _ = await self._locked(None, request.operation_id)
+            page, existing, draft = await self._locked(None, request.operation_id)
             if existing:
                 if existing.intent != intent:
                     raise _changed()
                 row = existing
             else:
+                if draft.access_ceiling and not managed_program_access(draft):
+                    raise _changed()
                 if page.revision != request.revision:
                     raise ConcurrencyConflictError(code="workdraft_revision")
                 row = await self.repo.tool_candidate(page.id)
@@ -264,6 +275,7 @@ class WorkshopEditor:
                 elements={"procedure": procedure},
                 confirm_paths=("element:procedure",),
                 program_contract_digest=request.binding.contract_digest,
+                program_access=request.binding.program_access,
             ),
         )
         async with self.repo.transaction():

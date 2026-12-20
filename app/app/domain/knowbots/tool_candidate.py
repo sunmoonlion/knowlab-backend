@@ -3,17 +3,19 @@
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.domain.knowbots.formal_method import (
     Digest,
     MethodDraftV2,
     Name,
+    ProgramExtraction,
     Strict,
     Text,
     ToolProcedure,
     ValueSlot,
 )
+from app.domain.knowbots.managed_capabilities_generated import AccessRequirement
 from app.domain.knowbots.manual_release import manifest_digest
 from app.domain.knowbots.program_binding import (
     editable_ports,
@@ -36,7 +38,19 @@ class ToolBinding(Strict):
     stop_conditions: tuple[Text, ...] = Field(min_length=1, max_length=30)
     entry: Text
     contract_digest: Digest
-    ai_role: Literal["not_required"]
+    program_access: AccessRequirement
+    ai_role: Literal["not_required", "executor"]
+    program_extraction: ProgramExtraction | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def duty(self):
+        if (self.ai_role == "executor") != (self.program_extraction is not None):
+            raise ValueError("Check the selected program execution mode")
+        if self.program_extraction:
+            self.program_extraction.check(self.inputs)
+        return self
 
     def check(self, contract):
         if self.entry != contract["entrypoint"][
@@ -51,10 +65,12 @@ class ToolBinding(Strict):
         self.check(saved["program_contract"])
         return dict(
             **self.model_dump(
-                mode="json", by_alias=True, exclude={"contract_digest", "entry"}
+                mode="json",
+                by_alias=True,
+                exclude={"contract_digest", "entry", "program_access"},
             ),
             kind="direct",
-            max_model_turns=0,
+            max_model_turns=int(self.program_extraction is not None),
             human_role="not_required",
             implementation=dict(
                 source=saved["source_id"],
@@ -62,7 +78,7 @@ class ToolBinding(Strict):
                 digest=saved["digest"],
                 kind="registered_script",
                 entry=self.entry,
-                requirement_ids=[],
+                requirement_ids=[self.program_access.requirement_id],
             ),
         )
 

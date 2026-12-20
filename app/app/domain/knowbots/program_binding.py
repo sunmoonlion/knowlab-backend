@@ -13,6 +13,35 @@ from app.domain.knowbots.formal_method import (
 from app.domain.knowbots.managed_capabilities_generated import ProgramInterface
 
 
+def has_program(draft: MethodDraftV2) -> bool:
+    return (
+        isinstance(draft.procedure, ToolProcedure)
+        and draft.procedure.implementation.kind == "registered_script"
+    )
+
+
+def managed_program_access(draft: MethodDraftV2) -> bool:
+    """Never replace a custom permission or one owned by another procedure."""
+    proc = draft.procedure
+    if not isinstance(proc, ToolProcedure) or not has_program(draft):
+        return False
+    if len(draft.access_ceiling) != 1:
+        return False
+    permission = draft.access_ceiling[0]
+    return (
+        tuple(proc.implementation.requirement_ids) == (permission.requirement_id,)
+        and permission.requirement_id == "program-execute"
+        and permission.capability_ref == "isolated-script"
+        and permission.version == "1"
+        and permission.operations == ("execute",)
+        and not permission.resources
+        and not permission.origin_steps
+        and permission.required_when == "always"
+        and permission.on_unavailable == "pause"
+        and permission.data_transfer.argument_fields == tuple(sorted(proc.inputs))
+    )
+
+
 def _same_schema(left, right):
     # bool and int compare equal in Python but are distinct JSON values.
     return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(

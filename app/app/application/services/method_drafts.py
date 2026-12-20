@@ -46,6 +46,7 @@ from app.domain.knowbots.formal_method_compiler import (
     inject_shared_supply_steps,
     synthesize_variant_draft,
 )
+from app.domain.knowbots.managed_capabilities_generated import AccessRequirement
 from app.domain.knowbots.workdraft import empty_body
 
 AUTHOR_ROLE = "author"
@@ -96,6 +97,7 @@ class StudioEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(strict=True, ge=0)
     elements: dict[str, Any]
+    program_access: AccessRequirement | None = None
     program_contract_digest: str | None = Field(
         default=None, pattern=r"^sha256:[a-f0-9]{64}$"
     )
@@ -253,7 +255,11 @@ class MethodDraftService:
         return await self._view(row, draft)
 
     async def check_page(
-        self, owner: str, method_id: str, revision: int, kind: Literal["tool", "expert"]
+        self,
+        owner: str,
+        method_id: str,
+        revision: int,
+        kind: Literal["tool", "expert"] | None,
     ) -> MethodDraftV2:
         _, draft = await self.page(owner, method_id, revision, kind)
         return draft
@@ -263,11 +269,11 @@ class MethodDraftService:
         owner: str,
         method_id: str,
         revision: int | None,
-        kind: Literal["tool", "expert"],
+        kind: Literal["tool", "expert"] | None,
     ) -> tuple[WorkdraftRecord, MethodDraftV2]:
         async with self.repo.transaction():
             row, draft = await self._current_draft(owner, method_id)
-            if draft.method_kind != kind:
+            if kind is not None and draft.method_kind != kind:
                 raise NotFoundError(
                     "No such method draft", code="method_draft_not_found"
                 )

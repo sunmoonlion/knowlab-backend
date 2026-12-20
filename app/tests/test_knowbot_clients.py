@@ -129,6 +129,7 @@ async def test_program_interface_rejects_other_pins_extra_fields_and_withdrawal(
         "version": 4,
         "entry": "dates.py",
         "digest": digest,
+        "program_access": None,
         "contract_digest": "sha256:" + "6" * 64,
         "kind": "function",
         "python": "3.13",

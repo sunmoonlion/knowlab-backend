@@ -62,6 +62,18 @@ def assets():
     )
     program = ProgramInterface.model_validate(
         dict(
+            program_access=dict(
+                requirement_id="program-execute",
+                capability_ref="isolated-script",
+                version="1",
+                operations=["execute"],
+                resources=[],
+                data_transfer=dict(
+                    destination="https://sandbox.example.test",
+                    argument_fields=["order"],
+                    purpose="Check",
+                ),
+            ),
             name="Delivery",
             source_id=source["source"],
             version=1,
@@ -155,6 +167,7 @@ async def test_one_registration_across_save_conflict(db, interrupt):
                         kind="script",
                         program_contract=contract,
                     ),
+                    program_access=program.model_dump(mode="json")["program_access"],
                     baseline=True,
                 )
             elif action == "trials":
@@ -251,6 +264,7 @@ async def test_one_registration_across_save_conflict(db, interrupt):
                 trial_id=trial,
                 binding=dict(
                     **suggested,
+                    program_access=preview["program_access"],
                     instructions="Check order",
                     stop_conditions=["No data"],
                     entry="main.py",
@@ -325,6 +339,12 @@ async def test_one_registration_across_save_conflict(db, interrupt):
         assert commands.count("adopt") == 1
         current = await drafts.get(OWNER, mid)
         assert current["revision"] == revision + 1
+        assert current["draft_contract"]["access_ceiling"] == [
+            preview["program_access"]
+        ]
+        assert current["draft_contract"]["procedure"]["implementation"][
+            "requirement_ids"
+        ] == ["program-execute"]
         assert current["source"]["source"] == source["source"]
         assert current["draft_contract"]["title"] == (
             "Newer" if interrupt == "edited" else "Check orders"
