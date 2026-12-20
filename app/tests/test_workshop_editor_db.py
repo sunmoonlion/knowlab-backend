@@ -178,6 +178,7 @@ async def test_one_registration_across_save_conflict(db, interrupt):
                     payment="simulation",
                     maximum="1",
                     failure=None,
+                    capture={"stdout": "complete", "stderr": "complete"},
                     exit_code=0,
                     can_stop=False,
                     has_older=False,
