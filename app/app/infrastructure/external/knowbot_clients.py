@@ -191,21 +191,6 @@ class RuntimeTestClients:
         found = body.get("computers") if isinstance(body, dict) else None
         return [c for c in found or [] if isinstance(c, dict)]
 
-    async def capabilities(self, runtime: str, subject: str) -> dict[str, Any]:
-        from app.domain.knowbots.managed_capabilities_generated import (
-            AuthorCapabilityCatalog,
-        )
-
-        _, body = await self._client(runtime).request(
-            "GET", f"{USERS}/{quote(subject, safe='')}/capabilities"
-        )
-        try:
-            return AuthorCapabilityCatalog.model_validate(body).model_dump(mode="json")
-        except ValueError as exc:
-            raise BadGatewayError(
-                "Invalid capability catalog", code="runtime_capabilities_invalid"
-            ) from exc
-
     async def browse_directory(self, runtime, subject, scene, query):
         _, body = await self._client(runtime).request(
             "POST",

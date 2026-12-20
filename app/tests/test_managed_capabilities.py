@@ -3,11 +3,10 @@
 import hashlib
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 
-from app.application.errors.exceptions import BadRequestError, NotFoundError
+from app.application.errors.exceptions import BadRequestError
 from app.domain.knowbots.compile import decompile, pack_problems
 from app.domain.knowbots.managed_authoring import CODE, MESSAGE
 from app.domain.knowbots.managed_capabilities_generated import MethodCapabilities
@@ -86,6 +85,9 @@ def test_runtime_provider_lock():
             + "\n"
         )
         assert generated.read_text() == expected
+        assert "author_catalog" not in json.loads(
+            (provider / "contracts/method-capabilities-v1.json").read_text()
+        )
         assert (
             hashlib.sha256(
                 (provider / "contracts/method-capabilities-v1.json").read_bytes()
@@ -94,16 +96,12 @@ def test_runtime_provider_lock():
         )
 
 
-async def test_picker_refuses_authoring_without_querying_installed_assets():
-    w = Wired()
-    request = await w.request()
-    w.runtime.capabilities = AsyncMock(return_value={"tools": [], "skills": []})
-    with pytest.raises(BadRequestError) as error:
-        await w.inc.capabilities(OWNER, str(request.id))
-    assert error.value.code == CODE
-    with pytest.raises(NotFoundError):
-        await w.inc.capabilities("different-author", str(request.id))
-    w.runtime.capabilities.assert_not_awaited()
+def test_retired_catalog_is_absent_from_runtime_client_and_incubation():
+    from app.application.services.knowbot_incubation import KnowbotIncubationService
+    from app.infrastructure.external.knowbot_clients import RuntimeTestClients
+
+    assert not hasattr(KnowbotIncubationService, "capabilities")
+    assert not hasattr(RuntimeTestClients, "capabilities")
 
 
 @pytest.mark.parametrize("kind", ["tools", "skills"])
@@ -135,6 +133,7 @@ async def test_save_rejects_bindings_and_leaves_existing_draft_unchanged(kind):
         )
     assert error.value.code == CODE
     _, current = await w.works.get(OWNER, str(request.id))
+    assert current is not None
     assert current.body == before and current.revision == saved.revision
     edited = await w.works.save(
         OWNER,

@@ -195,12 +195,6 @@ class KnowbotIncubationService:
             "model_key": await self.runtimes.model_key(request.runtime, owner_subject),
         }
 
-    async def capabilities(self, owner_subject: str, request_id: str) -> dict[str, Any]:
-        from app.domain.knowbots.managed_authoring import CODE, MESSAGE
-
-        await self._request(owner_subject, request_id)
-        raise BadRequestError(MESSAGE, code=CODE)
-
     async def _runner(
         self,
         request: RequestRecord,
