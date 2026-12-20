@@ -36,6 +36,8 @@ def test_financial_positive_chain_and_single_fault_regressions():
 
 
 def test_author_and_runtime_share_delivery_assertion_syntax():
+    from scripts.export_formal_method import HEADER
+
     author = FIXTURES.parent / "app/domain/knowbots/delivery_assertion_contract.py"
     runtime = KNOWBENCH_APP_DIR / "app/domain/workbench/delivery_assertion_contract.py"
-    assert author.read_bytes() == runtime.read_bytes()
+    assert HEADER.encode() + author.read_bytes() == runtime.read_bytes()

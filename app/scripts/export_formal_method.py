@@ -38,7 +38,11 @@ FILES = {
     "formal_method_admission.py": "formal_method_admission_generated.py",
     "formal_method_execution.py": "formal_method_execution_generated.py",
 }
-BACKEND_FILES = {**FILES, "selection.py": "incubation_selection.py"}
+BACKEND_FILES = {
+    **FILES,
+    "selection.py": "incubation_selection.py",
+    "delivery_assertion_contract.py": "delivery_assertion_contract.py",
+}
 WEB_MODELS = {
     "draft": FormalMethodDraft,
     "execution-command": ExecuteFormalMethod,

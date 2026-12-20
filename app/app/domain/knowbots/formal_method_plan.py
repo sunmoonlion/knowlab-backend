@@ -536,7 +536,8 @@ class SlotSourcePolicyError(ValueError):
         self.mode = mode
         super().__init__(
             message
-            or f"Input slot '{slot}' requires {mode} provenance and cannot accept unverified caller values"
+            or f"Input slot '{slot}' requires {mode} provenance "
+            "and cannot accept unverified caller values"
         )
 
 
@@ -553,12 +554,12 @@ def verify_plan_source_policies(
             if slot.source_policy and slot.source_policy.mode != "any":
                 raise SlotSourcePolicyError(slot_name, slot.source_policy.mode)
 
-    nodes_by_path: dict[tuple[str, ...], PlanNode] = {
-        n.path: n for n in expanded.nodes
-    }
+    nodes_by_path: dict[tuple[str, ...], PlanNode] = {n.path: n for n in expanded.nodes}
 
     def node_output_has_material_lineage(
-        target_node: PlanNode, out_port: str, seen: frozenset[tuple[tuple[str, ...], str]]
+        target_node: PlanNode,
+        out_port: str,
+        seen: frozenset[tuple[tuple[str, ...], str]],
     ) -> bool:
         state_key = (target_node.path, out_port)
         if state_key in seen:
@@ -575,9 +576,7 @@ def verify_plan_source_policies(
                 else target_node.step.inputs
             )
             return any(
-                binding_has_material_lineage(
-                    target_node.parent_path, sub_in, next_seen
-                )
+                binding_has_material_lineage(target_node.parent_path, sub_in, next_seen)
                 for sub_in in declared.values()
             )
         exp = proc.exports.get(out_port)
@@ -685,7 +684,8 @@ def verify_plan_source_policies(
                 raise SlotSourcePolicyError(
                     in_name,
                     policy.mode,
-                    f"Slot '{in_name}' requires {policy.mode} and cannot bind {b.source}",
+                    f"Slot '{in_name}' requires {policy.mode} "
+                    f"and cannot bind {b.source}",
                 )
             allowed = set(policy.allowed_method_ids)
             for pred_step, _ in edges:
@@ -696,7 +696,8 @@ def verify_plan_source_policies(
                     raise SlotSourcePolicyError(
                         in_name,
                         policy.mode,
-                        f"Slot '{in_name}' producer {pred_node.reference.method_id} is outside allowed_method_ids",
+                        f"Slot '{in_name}' producer {pred_node.reference.method_id} "
+                        "is outside allowed_method_ids",
                     )
             if policy.mode == "pinned_material_lineage" and not (
                 binding_has_material_lineage(check_scope, check_in, frozenset())
@@ -882,7 +883,7 @@ def expand_step_batches(
         members: list[tuple[str, str]] = []
         for obj in manifest:
             key = "obj_" + hashlib.sha256(f"{step.id}:{obj}".encode()).hexdigest()[:48]
-            if key in all_ids or any(k == key for k, _ in members):
+            if key in all_ids:
                 raise InvalidObjectList("Object instance identifier conflict")
             all_ids.add(key)
             binding = BatchItem(
@@ -905,11 +906,11 @@ def expand_step_batches(
         deps = list(step.depends_on)
         changed = False
         new_inputs = dict(step.inputs)
-        for wid, members in worker_members.items():
+        for wid, instances in worker_members.items():
             if wid in deps:
                 changed = True
                 idx = deps.index(wid)
-                deps[idx : idx + 1] = [k for k, _ in members]
+                deps[idx : idx + 1] = [k for k, _ in instances]
         for name, item in new_inputs.items():
             if (
                 isinstance(item.binding, ObjectRows)
