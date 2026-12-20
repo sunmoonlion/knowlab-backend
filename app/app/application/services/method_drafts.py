@@ -96,6 +96,9 @@ class StudioEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(strict=True, ge=0)
     elements: dict[str, Any]
+    program_contract_digest: str | None = Field(
+        default=None, pattern=r"^sha256:[a-f0-9]{64}$"
+    )
     confirm_paths: tuple[str, ...] = ()
     allowed_callers: tuple[Literal["host", "model"], ...] | None = None
     installation: tuple[uuid.UUID, Annotated[int, Field(strict=True, ge=1)]] | None = (
@@ -251,7 +254,7 @@ class MethodDraftService:
 
     async def check_page(
         self, owner: str, method_id: str, revision: int, kind: Literal["tool", "expert"]
-    ) -> None:
+    ) -> MethodDraftV2:
         async with self.repo.transaction():
             row, draft = await self._current_draft(owner, method_id)
             if draft.method_kind != kind:
@@ -262,6 +265,7 @@ class MethodDraftService:
                 raise ConcurrencyConflictError(
                     "Draft changed since it was displayed", code="workdraft_revision"
                 )
+            return draft
 
     async def delete(self, owner: str, method_id: str, revision: int) -> None:
         mid = parse_id(method_id, "method")

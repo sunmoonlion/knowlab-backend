@@ -15,6 +15,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote, urlencode
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,6 +26,7 @@ from app.application.errors.exceptions import (
     ServiceUnavailableError,
 )
 from app.domain.knowbots.incubation import IncubationRequestV1, IncubationResultV1
+from app.domain.knowbots.managed_capabilities_generated import ProgramInterface
 from app.domain.knowbots.manual_release import manifest_digest
 from app.domain.knowbots.test_execution import TestExecutionV1
 from app.domain.knowbots.test_run import (
@@ -299,11 +301,13 @@ class RuntimeTestClients:
             ):
                 raise ValueError("Invalid source catalog")
             items = [FormalMethodSource.model_validate(item) for item in body["items"]]
+            if any(item.kind == "registered_instruction" for item in items):
+                raise ValueError("Standalone instructions are not selectable resources")
             if any(item.lookup and item.asset_id is not None for item in items):
                 raise ValueError("Lookup catalog contains a private installation")
             labels = []
             for item, raw in zip(items, body["labels"], strict=True):
-                if raw is not None and item.kind != "mcp":
+                if raw is not None and item.kind not in ("mcp", "registered_script"):
                     raise ValueError("Unexpected display text for source")
                 labels.append(
                     _OperationText.model_validate(raw).model_dump()
@@ -317,6 +321,33 @@ class RuntimeTestClients:
         except (ValueError, TypeError) as exc:
             raise BadGatewayError(
                 "Invalid formal method source catalog", code="formal_sources_invalid"
+            ) from exc
+
+    async def program_interface(
+        self, runtime: str, subject: str, source_id: UUID, version: int, digest: str
+    ) -> ProgramInterface:
+        status, body = await self._client(runtime).request(
+            "GET",
+            f"{USERS}/{quote(subject, safe='')}/formal-method-sources"
+            f"/programs/{source_id}/{version}?" + urlencode({"digest": digest}),
+            accept=(404, 409),
+        )
+        if status in (404, 409):
+            raise ConcurrencyConflictError(
+                "Review the current program version", code="method_resource_changed"
+            )
+        try:
+            program = ProgramInterface.model_validate(body)
+            if (program.source_id, program.version, program.digest) != (
+                source_id,
+                version,
+                digest,
+            ):
+                raise ValueError("Wrong program version")
+            return program
+        except (ValueError, TypeError) as exc:
+            raise BadGatewayError(
+                "Invalid program interface", code="formal_sources_invalid"
             ) from exc
 
     async def submit_formal_method_validation(

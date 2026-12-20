@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.errors.exceptions import ServerError
 from app.application.services.knowbot_service import KnowbotCreationService
 from app.bootstrap.knowbots import knowbot_service
 from app.domain.knowbots.method_demand import FormalHandoff
@@ -47,6 +48,9 @@ async def incubation_request(
     found, created = await svc.submit_from_runtime(
         body.owner_subject, body, runtime=caller.caller
     )
+    origin = found.origin
+    if origin is None:
+        raise ServerError("The original handoff receipt is missing")
     return JSONResponse(
         status_code=201 if created else 200,
         content={
@@ -56,9 +60,9 @@ async def incubation_request(
             "created": created,
             **(
                 {
-                    k: found.origin[k]
+                    k: origin[k]
                     for k in ("handoff", "studio_method_id", "next_version")
-                    if k in found.origin
+                    if k in origin
                 }
             ),
         },

@@ -74,6 +74,8 @@ from app.domain.knowbots.formal_method_plan import (
     review_group,
     select_plan,
 )
+from app.domain.knowbots.program_binding import preview as preview_program
+from app.domain.knowbots.program_binding import verify_direct_ports
 from app.domain.knowbots.workdraft import (
     orchestration_gaps,
 )
@@ -345,6 +347,25 @@ class FormalMethodService:
         await drafts.check_page(owner, method_id, revision, "tool")
         return catalog
 
+    async def tool_program(
+        self,
+        owner: str,
+        method_id: str,
+        revision: int,
+        source_id: UUID,
+        version: int,
+        digest: str,
+    ) -> dict[str, Any]:
+        from app.application.services.method_drafts import MethodDraftService
+
+        drafts = MethodDraftService(self.repo)
+        await drafts.check_page(owner, method_id, revision, "tool")
+        program = await self.runtimes.program_interface(
+            "knowbench", owner, source_id, version, digest
+        )
+        draft = await drafts.check_page(owner, method_id, revision, "tool")
+        return preview_program(program, draft)
+
     async def edit_from_studio(
         self, owner: str, method_id: str, body: StudioEdit
     ) -> dict[str, Any]:
@@ -378,11 +399,40 @@ class FormalMethodService:
                 source = self._resource_version(
                     procedure.get("implementation"), body.installation, catalog
                 )
+                if source.kind == "registered_script":
+                    program = await self.runtimes.program_interface(
+                        "knowbench",
+                        owner,
+                        UUID(source.source),
+                        int(source.version),
+                        source.digest,
+                    )
+                    if (
+                        program.entry != source.entry
+                        or program.contract_digest != body.program_contract_digest
+                    ):
+                        raise ConcurrencyConflictError(
+                            "Review the current program interface",
+                            code="method_resource_changed",
+                        )
+                    try:
+                        verify_direct_ports(program, procedure)
+                    except ValueError as exc:
+                        raise BadRequestError(
+                            "Check the program inputs and results",
+                            code="program_interface_mismatch",
+                        ) from exc
             else:
                 await drafts.check_page(owner, method_id, body.revision, "expert")
         elif "element:procedure" in body.confirm_paths:
             raise BadRequestError(
                 "Review the procedure first", code="method_element_readonly"
+            )
+        if body.program_contract_digest and (
+            source is None or source.kind != "registered_script"
+        ):
+            raise BadRequestError(
+                "Unexpected program contract", code="formal_method_invalid"
             )
         if source is None and body.installation is not None:
             raise BadRequestError(
@@ -411,7 +461,10 @@ class FormalMethodService:
         matches = []
         for row in catalog["items"]:
             candidate = FormalMethodSource.model_validate(row)
-            if candidate.license_basis == "pending":
+            if (
+                candidate.kind == "registered_instruction"
+                or candidate.license_basis == "pending"
+            ):
                 continue
             asset = (
                 (candidate.asset_id, candidate.asset_revision)

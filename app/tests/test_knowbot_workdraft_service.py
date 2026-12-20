@@ -66,6 +66,19 @@ async def _request(svc: KnowbotCreationService, owner: str = OWNER):
 
 
 @pytest.mark.asyncio
+async def test_request_editor_cannot_update_an_independent_method(wired):
+    from app.domain.knowbots.workdraft import WorkdraftBody
+
+    repo, works, svc, _ = wired
+    request = await _request(svc)
+    saved = await works.save(OWNER, str(request.id), revision=0, edits=CELLS)
+    unlinked = replace(saved, request_id=None, method_id=uuid.uuid4())
+    with pytest.raises(BadRequestError, match="independent method"):
+        await works.store(unlinked, WorkdraftBody.model_validate(saved.body), {})
+    assert await repo.get_workdraft(request.id) == saved
+
+
+@pytest.mark.asyncio
 async def test_a_new_name_has_no_workdraft_until_the_first_save(wired) -> None:
     repo, works, svc, _ = wired
     request = await _request(svc)

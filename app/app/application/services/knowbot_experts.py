@@ -218,7 +218,7 @@ class KnowbotExpertService:
             by_version = {str(v.get("version")): v for v in versions}
             for expert in experts:
                 found = by_version.get(str(expert.version))
-                state = {"market_attempted_at": attempted_at}
+                state: dict[str, str | None] = {"market_attempted_at": attempted_at}
                 if found is not None:
                     state.update(
                         version_status=found.get("status"),

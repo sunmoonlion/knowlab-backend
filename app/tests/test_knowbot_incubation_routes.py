@@ -225,6 +225,34 @@ async def test_binding_checks_the_exact_center_version_and_only_the_edited_field
     monkeypatch.setattr(svc.runtimes, "formal_method_sources", lookup, raising=False)
     doc, source = _standardize_script_doc()
     procedure = doc["procedure"]
+    from app.domain.knowbots.managed_capabilities_generated import ProgramInterface
+
+    def fields(ports):
+        return {
+            "type": "object",
+            "properties": {name: spec["schema"] for name, spec in ports.items()},
+            "required": [name for name, spec in ports.items() if spec["required"]],
+            "additionalProperties": False,
+        }
+
+    program = ProgramInterface.model_validate(
+        {
+            "source_id": source["source"],
+            "version": 1,
+            "digest": source["digest"],
+            "entry": source["entry"],
+            "kind": "script_file",
+            "python": "3.13",
+            "dependencies": [],
+            "contract_digest": "sha256:" + "a" * 64,
+            "name": "财报原文",
+            "purpose": "标准化",
+            "input_schema": fields(procedure["inputs"]),
+            "output_schema": fields(procedure["outputs"]),
+        }
+    )
+    inspected = AsyncMock(return_value=program)
+    monkeypatch.setattr(svc.runtimes, "program_interface", inspected, raising=False)
     base = "/api/web/v1/method-drafts"
     body = {"method_kind": "tool", "title": "Test procedure"}
     async with client() as c:
@@ -234,6 +262,22 @@ async def test_binding_checks_the_exact_center_version_and_only_the_edited_field
         ).status_code == 422
         original = (await c.post(base, headers=WEB, json=body)).json()
         url = f"{base}/{original['method_id']}"
+        resources = f"{url}/resources/programs/{program.source_id}/1"
+        params = {"revision": original["revision"], "digest": program.digest}
+        invalid = {**params, "revision": original["revision"] + 1}
+        assert (await c.get(resources, params=invalid)).status_code == 409
+        inspected.assert_not_awaited()
+        response = await c.get(resources, params=params)
+        assert response.status_code == 200, response.text
+        info = response.json()
+        assert info["suggested"]["inputs"]["text"]["schema"] == {"type": "string"}
+        assert (
+            info["suggested"]["outputs"]["rows"]["schema"]
+            == (procedure["outputs"]["rows"]["schema"])
+        )
+        inspected.assert_awaited_once_with(
+            "knowbench", OWNER, program.source_id, 1, program.digest
+        )
         edit = {
             "revision": original["revision"],
             "elements": {"procedure": procedure},
@@ -259,6 +303,30 @@ async def test_binding_checks_the_exact_center_version_and_only_the_edited_field
             assert (await save()).status_code == 409
         lookup.return_value = {"items": [source]}
         assert (await save(installation=[source["source"], 1])).status_code == 409
+        assert (await save()).status_code == 409
+        edit["program_contract_digest"] = info["contract_digest"]
+        for change in [
+            {"inputs": {"query": procedure["inputs"]["text"]}},
+            {"outputs": {}},
+            {"inputs": {"text": {**procedure["inputs"]["text"], "required": False}}},
+            {
+                "inputs": {
+                    "text": {
+                        **procedure["inputs"]["text"],
+                        "schema": {"type": "integer"},
+                    }
+                }
+            },
+        ]:
+            result = await save(elements={"procedure": {**procedure, **change}})
+            assert result.status_code == 400, result.text
+            assert result.json()["code"] == "program_interface_mismatch"
+        inspected.return_value = program.model_copy(
+            update={"contract_digest": "sha256:" + "b" * 64}
+        )
+        assert (await save()).status_code == 409
+        assert (await c.get(url)).json()["source"] is None
+        inspected.return_value = program
         bound = await save()
         assert bound.status_code == 200, bound.text
         updated = bound.json()
@@ -272,6 +340,11 @@ async def test_binding_checks_the_exact_center_version_and_only_the_edited_field
         assert (await save()).status_code == 409
         lookup.assert_not_awaited()
         assert (await c.get(url)).json()["source"] == source
+        assert (await c.get(resources, params=params)).status_code == 409
+        fresh = await c.get(
+            resources, params={**params, "revision": updated["revision"]}
+        )
+        assert fresh.json()["suggested"]["outputs"] == procedure["outputs"]
 
 
 @pytest.mark.asyncio
@@ -304,16 +377,19 @@ async def test_author_reviews_selection_before_saving_and_source_is_rechecked(
         request_id=request.id,
     )
     source = dict(
-        asset_id=None,
-        asset_revision=None,
-        kind="registered_instruction",
+        asset_id=str(uuid4()),
+        asset_revision=3,
+        kind="skill_instruction",
         source=str(uuid4()),
         entry="核对四行",
         version="1",
         digest="sha256:" + "a" * 64,
         license_basis="author_owned",
     )
-    sources = AsyncMock(return_value={"items": [source]})
+    retired = dict(
+        source, asset_id=None, asset_revision=None, kind="registered_instruction"
+    )
+    sources = AsyncMock(return_value={"items": [retired, source]})
     for name, fn in {
         "method_skill_center_incubation_methods": AsyncMock(return_value=[]),
         "incubation_tool_versions": AsyncMock(return_value={"items": [], "next": None}),
@@ -343,6 +419,11 @@ async def test_author_reviews_selection_before_saving_and_source_is_rechecked(
         url = base + "/incubations/" + view["incubation_id"]
         record = next(iter(repo.incubations.values()))
         assert record.budget_limit == "0.75"
+        assert list(record.seed["selection_context"]["instructions"]) == ["i1"]
+        assert (
+            record.seed["selection_context"]["instructions"]["i1"]["asset_revision"]
+            == 3
+        )
         assert (
             record.seed["selection_context"]["instructions"]["i1"]["digest"]
             == source["digest"]
@@ -389,7 +470,7 @@ async def test_author_reviews_selection_before_saving_and_source_is_rechecked(
                 json={**command, "confirmed": False},
             )
         ).status_code in (400, 422)
-        sources.return_value = {"items": []}
+        sources.return_value = {"items": [retired]}
         assert (
             await c.post(url + "/confirm-selection", headers=WEB, json=command)
         ).status_code == 404

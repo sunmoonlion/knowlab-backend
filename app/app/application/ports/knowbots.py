@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from app.domain.knowbots.incubation import IncubationRequestV1, IncubationResultV1
+from app.domain.knowbots.managed_capabilities_generated import ProgramInterface
 from app.domain.knowbots.test_run import (
     AnswersV1,
     AnyRunRequest,
@@ -1022,6 +1023,15 @@ class RuntimeTestClient(Protocol):
     async def formal_method_sources(
         self, runtime: str, subject: str
     ) -> dict[str, Any]: ...
+
+    async def program_interface(
+        self,
+        runtime: str,
+        subject: str,
+        source_id: uuid.UUID,
+        version: int,
+        digest: str,
+    ) -> ProgramInterface: ...
 
     async def submit_formal_method_validation(
         self, runtime: str, request: Any

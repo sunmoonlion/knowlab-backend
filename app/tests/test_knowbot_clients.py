@@ -116,6 +116,63 @@ async def test_author_catalog_uses_method_skill_center_with_pagination():
 
 
 @pytest.mark.asyncio
+async def test_program_interface_rejects_other_pins_extra_fields_and_withdrawal():
+    from uuid import uuid4
+
+    from app.application.errors.exceptions import ConcurrencyConflictError
+
+    source = uuid4()
+    digest = "sha256:" + "8" * 64
+    schema = {"type": "object", "additionalProperties": False}
+    data = {
+        "source_id": str(source),
+        "version": 4,
+        "entry": "dates.py",
+        "digest": digest,
+        "contract_digest": "sha256:" + "6" * 64,
+        "kind": "function",
+        "python": "3.13",
+        "name": "Days",
+        "purpose": "Check dates",
+        "dependencies": [],
+        "input_schema": schema,
+        "output_schema": schema,
+    }
+    status = 200
+
+    def handler(request):
+        assert request.method == "GET"
+        assert request.url.path.endswith(
+            f"/users/me/formal-method-sources/programs/{source}/4"
+        )
+        assert request.url.params["digest"] == digest
+        return httpx.Response(status, json=reply)
+
+    clients = RuntimeTestClients(
+        KNOWBENCH, oidc_client=FakeOidc(), transport=httpx.MockTransport(handler)
+    )
+
+    async def get():
+        return await clients.program_interface("knowbench", "me", source, 4, digest)
+
+    reply = data
+    assert (await get()).entry == "dates.py"
+    for change in (
+        {"source_id": str(uuid4())},
+        {"version": 5},
+        {"digest": "sha256:" + "1" * 64},
+        {"content": "private"},
+        {"input_schema": {"type": "object"}},
+    ):
+        reply = {**data, **change}
+        with pytest.raises(BadGatewayError):
+            await get()
+    status = 404
+    with pytest.raises(ConcurrencyConflictError):
+        await get()
+
+
+@pytest.mark.asyncio
 async def test_start_and_status_use_the_registered_runtime_with_a_cached_token():
     seen: list[httpx.Request] = []
 

@@ -154,6 +154,11 @@ class KnowbotWorkdraftService:
         *,
         reference_changes: frozenset[str] = frozenset(),
     ) -> WorkdraftRecord:
+        if current.request_id is None:
+            raise BadRequestError(
+                "Edit an independent method in the studio",
+                code="method_reference_readonly",
+            )
         if workdraft_paths(body.model_dump(mode="json")):
             raise BadRequestError(MESSAGE, code=CODE)
         before = parse_body(current.body)

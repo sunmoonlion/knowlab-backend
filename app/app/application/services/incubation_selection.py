@@ -56,7 +56,6 @@ def instruction_pin(row):
             "asset_id",
             "asset_revision",
         )
-        if row.get(k) is not None
     }
 
 
@@ -184,8 +183,7 @@ class SelectionService:
         instructions = [
             instruction_pin(row)
             for row in sources["items"]
-            if row["kind"] in {"registered_instruction", "skill_instruction"}
-            and row["license_basis"] != "pending"
+            if row["kind"] == "skill_instruction" and row["license_basis"] != "pending"
         ]
         target_deliverables: list[dict[str, Any]] = []
         allowed_capabilities: list[str] = []
@@ -413,7 +411,8 @@ class SelectionService:
                 (
                     s
                     for s in sources["items"]
-                    if s["license_basis"] != "pending"
+                    if s["kind"] == "skill_instruction"
+                    and s["license_basis"] != "pending"
                     and instruction_pin(s) == instructions[step.method]
                 ),
                 None,
