@@ -255,17 +255,27 @@ class MethodDraftService:
     async def check_page(
         self, owner: str, method_id: str, revision: int, kind: Literal["tool", "expert"]
     ) -> MethodDraftV2:
+        _, draft = await self.page(owner, method_id, revision, kind)
+        return draft
+
+    async def page(
+        self,
+        owner: str,
+        method_id: str,
+        revision: int | None,
+        kind: Literal["tool", "expert"],
+    ) -> tuple[WorkdraftRecord, MethodDraftV2]:
         async with self.repo.transaction():
             row, draft = await self._current_draft(owner, method_id)
             if draft.method_kind != kind:
                 raise NotFoundError(
                     "No such method draft", code="method_draft_not_found"
                 )
-            if row.revision != revision:
+            if revision is not None and row.revision != revision:
                 raise ConcurrencyConflictError(
                     "Draft changed since it was displayed", code="workdraft_revision"
                 )
-            return draft
+            return row, draft
 
     async def delete(self, owner: str, method_id: str, revision: int) -> None:
         mid = parse_id(method_id, "method")
@@ -281,6 +291,11 @@ class MethodDraftService:
             if current.revision != revision:
                 raise ConcurrencyConflictError(
                     "Draft changed since it was displayed", code="workdraft_revision"
+                )
+            if await self.repo.tool_candidate(current.id):
+                raise ConcurrencyConflictError(
+                    "Finish or discard the tool program before deleting this draft",
+                    code="tool_candidate_open",
                 )
             await self.repo.retire_method_workdraft(current)
 

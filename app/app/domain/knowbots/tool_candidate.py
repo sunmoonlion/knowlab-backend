@@ -1,0 +1,119 @@
+"""Author confirmation for an unregistered program, without invented asset IDs."""
+
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import Field
+
+from app.domain.knowbots.formal_method import (
+    Digest,
+    MethodDraftV2,
+    Name,
+    Strict,
+    Text,
+    ToolProcedure,
+    ValueSlot,
+)
+from app.domain.knowbots.manual_release import manifest_digest
+from app.domain.knowbots.program_binding import (
+    editable_ports,
+    program_ports,
+    verify_ports,
+)
+
+
+class EditProgram(Strict):
+    revision: int = Field(strict=True, ge=0)
+    draft_id: UUID | None = None
+    lookup_operation: UUID | None = None
+    command: dict[str, Any]
+
+
+class ToolBinding(Strict):
+    inputs: dict[Name, ValueSlot] = Field(max_length=100)
+    outputs: dict[Name, ValueSlot] = Field(min_length=1, max_length=100)
+    instructions: Text
+    stop_conditions: tuple[Text, ...] = Field(min_length=1, max_length=30)
+    entry: Text
+    contract_digest: Digest
+    ai_role: Literal["not_required"]
+
+    def check(self, contract):
+        if self.entry != contract["entrypoint"][
+            "path"
+        ] or self.contract_digest != "sha256:" + manifest_digest(contract):
+            raise ValueError("Check the selected entry and contract")
+        verify_ports(
+            program_ports(contract["input_schema"], contract["output_schema"]), self
+        )
+
+    def procedure(self, saved):
+        self.check(saved["program_contract"])
+        return dict(
+            **self.model_dump(
+                mode="json", by_alias=True, exclude={"contract_digest", "entry"}
+            ),
+            kind="direct",
+            max_model_turns=0,
+            human_role="not_required",
+            implementation=dict(
+                source=saved["source_id"],
+                version=str(saved["version"]),
+                digest=saved["digest"],
+                kind="registered_script",
+                entry=self.entry,
+                requirement_ids=[],
+            ),
+        )
+
+
+class AdoptProgram(Strict):
+    revision: int = Field(strict=True, ge=0, le=2147483647)
+    draft_id: UUID
+    candidate_revision: int = Field(strict=True, ge=1, le=2147483647)
+    stamp: str = Field(pattern=r"^[0-9a-f]{64}$")
+    digest: Digest
+    operation_id: UUID
+    trial_id: UUID
+    binding: ToolBinding
+
+    def command(self, *, query: bool):
+        return dict(
+            action="check_adoption" if query else "adopt",
+            revision=self.candidate_revision,
+            stamp=self.stamp,
+            operation_id=str(self.operation_id),
+            review=dict(
+                trial_id=str(self.trial_id),
+                digest=self.digest,
+                tool_revision=self.revision,
+                binding_digest="sha256:"
+                + manifest_digest(self.binding.model_dump(mode="json", by_alias=True)),
+            ),
+        )
+
+
+class ResolveProgram(Strict):
+    revision: int = Field(strict=True, ge=0)
+    operation_id: UUID
+    action: Literal["bind", "release"]
+
+
+def candidate_ports(candidate, draft: MethodDraftV2):
+    contract = candidate["source"]["program_contract"]
+    previous = (
+        draft.procedure
+        if isinstance(draft.procedure, ToolProcedure)
+        and "element:procedure" not in draft.unconfirmed_paths
+        else None
+    )
+    try:
+        ports = editable_ports(
+            program_ports(contract["input_schema"], contract["output_schema"], previous)
+        )
+    except ValueError:
+        ports = None
+    return {
+        "contract_digest": "sha256:" + manifest_digest(contract),
+        "suggested": ports,
+    }

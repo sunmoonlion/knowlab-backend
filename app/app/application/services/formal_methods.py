@@ -138,7 +138,7 @@ def admitted_definition(
 
 
 if TYPE_CHECKING:
-    from app.application.services.method_drafts import StudioEdit
+    from app.application.services.method_drafts import PatchMethodDraftIn, StudioEdit
 
 
 class FormalMethodService:
@@ -369,6 +369,15 @@ class FormalMethodService:
     async def edit_from_studio(
         self, owner: str, method_id: str, body: StudioEdit
     ) -> dict[str, Any]:
+        from app.application.services.method_drafts import MethodDraftService
+
+        patch = await self.prepare_studio_edit(owner, method_id, body)
+        return await MethodDraftService(self.repo).patch(owner, method_id, patch)
+
+    async def prepare_studio_edit(
+        self, owner: str, method_id: str, body: StudioEdit
+    ) -> PatchMethodDraftIn:
+        """Recheck resources outside the transaction that saves the procedure."""
         from app.application.services.method_drafts import (
             MethodDraftService,
             PatchMethodDraftIn,
@@ -438,16 +447,12 @@ class FormalMethodService:
             raise BadRequestError(
                 "Unexpected installation", code="formal_method_invalid"
             )
-        return await drafts.patch(
-            owner,
-            method_id,
-            PatchMethodDraftIn(
-                revision=body.revision,
-                elements=body.elements,
-                confirm_paths=body.confirm_paths,
-                allowed_callers=body.allowed_callers,
-                source=source,
-            ),
+        return PatchMethodDraftIn(
+            revision=body.revision,
+            elements=body.elements,
+            confirm_paths=body.confirm_paths,
+            allowed_callers=body.allowed_callers,
+            source=source,
         )
 
     @staticmethod

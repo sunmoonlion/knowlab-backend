@@ -84,8 +84,12 @@ def direct_ports(program: ProgramInterface, draft: MethodDraftV2 | None = None):
         and current.implementation.source == str(program.source_id)
         else None
     )
-    inputs = _ports(program.input_schema, previous.inputs if previous else {})
-    outputs = _ports(program.output_schema, previous.outputs if previous else {})
+    return program_ports(program.input_schema, program.output_schema, previous)
+
+
+def program_ports(input_schema, output_schema, previous: ToolProcedure | None = None):
+    inputs = _ports(input_schema, previous.inputs if previous else {})
+    outputs = _ports(output_schema, previous.outputs if previous else {})
     if not outputs:
         raise ValueError("No named program result")
     return {"inputs": inputs, "outputs": outputs}
@@ -97,19 +101,26 @@ def preview(program: ProgramInterface, draft: MethodDraftV2):
     except ValueError:
         suggested = None
     else:
-        suggested = {
-            group: {
-                name: slot.model_dump(mode="json", by_alias=True)
-                for name, slot in slots.items()
-            }
-            for group, slots in ports.items()
-        }
+        suggested = editable_ports(ports)
     return {**program.model_dump(mode="json"), "suggested": suggested}
 
 
+def editable_ports(ports):
+    return {
+        group: {
+            name: slot.model_dump(mode="json", by_alias=True)
+            for name, slot in slots.items()
+        }
+        for group, slots in ports.items()
+    }
+
+
 def verify_direct_ports(program: ProgramInterface, procedure: dict):
-    selected = ToolProcedure.model_validate(procedure)
-    for group, expected in direct_ports(program).items():
+    verify_ports(direct_ports(program), ToolProcedure.model_validate(procedure))
+
+
+def verify_ports(ports, selected):
+    for group, expected in ports.items():
         actual = getattr(selected, group)
         if actual.keys() != expected.keys() or any(
             slot.required != actual[key].required

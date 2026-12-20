@@ -10,6 +10,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Protocol
 
+from app.application.ports.workshop_editor import ToolCandidates
 from app.domain.knowbots.incubation import IncubationRequestV1, IncubationResultV1
 from app.domain.knowbots.managed_capabilities_generated import ProgramInterface
 from app.domain.knowbots.test_run import (
@@ -443,7 +444,7 @@ class AssignmentEvent:
     owner_epoch: int | None = None
 
 
-class KnowlabRepository(Protocol):
+class KnowlabRepository(ToolCandidates, Protocol):
     async def author_binding(
         self, handler: Principal, owner: str, *, lock: bool
     ) -> tuple[str, int] | None: ...

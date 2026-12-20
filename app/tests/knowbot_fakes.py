@@ -36,6 +36,7 @@ from app.application.ports.knowbots import (
     WorkdraftEntryRecord,
     WorkdraftRecord,
 )
+from app.application.ports.workshop_editor import State, ToolCandidate
 from app.domain.knowbots.delivery import DeliveryReviewIn, DeliverySubmitIn
 from app.domain.knowbots.drafts import KnowbotRequestIn
 from app.domain.knowbots.incubation import (
@@ -234,6 +235,7 @@ async def list_expert(
 
 class MemoryKnowlab:
     def __init__(self) -> None:
+        self.tool_candidates: dict[uuid.UUID, ToolCandidate] = {}
         self.assignments: dict[uuid.UUID, AssignmentEvent] = {}
         self.requests: dict[uuid.UUID, RequestRecord] = {}
         self.versions: dict[tuple[uuid.UUID, int], RequestVersionRecord] = {}
@@ -276,6 +278,7 @@ class MemoryKnowlab:
                 self.tests,
                 self.experts,
                 self.workdrafts,
+                self.tool_candidates,
                 self.entries,
                 self.incubations,
                 self.grants,
@@ -300,6 +303,7 @@ class MemoryKnowlab:
                 self.tests,
                 self.experts,
                 self.workdrafts,
+                self.tool_candidates,
                 self.entries,
                 self.incubations,
                 self.grants,
@@ -997,6 +1001,25 @@ class MemoryKnowlab:
             if found.method_id == method_id:
                 return copy.deepcopy(found)
         return None
+
+    async def tool_candidate(
+        self, workdraft_id: uuid.UUID, *, operation: uuid.UUID | None = None
+    ) -> ToolCandidate | None:
+        for row in self.tool_candidates.values():
+            if row.workdraft_id == workdraft_id and (
+                row.operation_id == operation
+                if operation
+                else row.state in {"editing", "registered", "registering"}
+            ):
+                return copy.deepcopy(row)
+        return None
+
+    async def save_tool_candidate(
+        self, row: ToolCandidate, *, previous: State | None
+    ) -> None:
+        prior = self.tool_candidates.get(row.draft_id)
+        assert (prior.state if prior else None) == previous
+        self.tool_candidates[row.draft_id] = copy.deepcopy(row)
 
     async def list_method_workdrafts(
         self, owner_subject: str

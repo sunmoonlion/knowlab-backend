@@ -63,6 +63,7 @@ from app.infrastructure.models.knowbots import (
     KnowbotWorkdraftProposal,
     KnowbotWorkdraftRecord,
 )
+from app.infrastructure.repositories.workshop_editor import SqlToolCandidates
 
 # 0012 起准专家只改这几栏；run、报告、交付几栏不再写（内容在测试、专家表）
 DRAFT_FIELDS = frozenset(
@@ -456,7 +457,7 @@ def _assignment(row: Any) -> AssignmentEvent:
     return AssignmentEvent(**{k: row[k] for k in AssignmentEvent.__dataclass_fields__})
 
 
-class SqlKnowlabRepository:
+class SqlKnowlabRepository(SqlToolCandidates):
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
         self._depth = 0
