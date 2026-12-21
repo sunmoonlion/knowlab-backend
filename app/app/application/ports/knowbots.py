@@ -17,6 +17,7 @@ from app.domain.knowbots.managed_capabilities_generated import (
     SampleComparison,
     SampleQuery,
 )
+from app.domain.knowbots.program_review import ReviewScope
 from app.domain.knowbots.test_run import (
     AnswersV1,
     AnyRunRequest,
@@ -581,6 +582,12 @@ class KnowlabRepository(ToolCandidates, Protocol):
     ) -> Sequence[GrantRecord]: ...
 
     async def update_grant(self, grant_id: uuid.UUID, **changes: Any) -> None: ...
+
+    async def program_review(self, grant_id: uuid.UUID) -> ReviewScope | None: ...
+
+    async def open_program_review(self, scope: ReviewScope) -> None: ...
+
+    async def close_program_review(self, review_id: uuid.UUID) -> None: ...
 
     async def add_proposals(self, records: Sequence[ProposalRecord]) -> None: ...
 

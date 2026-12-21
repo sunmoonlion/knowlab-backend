@@ -63,6 +63,7 @@ from app.infrastructure.models.knowbots import (
     KnowbotWorkdraftProposal,
     KnowbotWorkdraftRecord,
 )
+from app.infrastructure.repositories.program_reviews import SqlProgramReviews
 from app.infrastructure.repositories.workshop_editor import SqlToolCandidates
 
 # 0012 起准专家只改这几栏；run、报告、交付几栏不再写（内容在测试、专家表）
@@ -457,7 +458,7 @@ def _assignment(row: Any) -> AssignmentEvent:
     return AssignmentEvent(**{k: row[k] for k in AssignmentEvent.__dataclass_fields__})
 
 
-class SqlKnowlabRepository(SqlToolCandidates):
+class SqlKnowlabRepository(SqlToolCandidates, SqlProgramReviews):
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
         self._depth = 0
@@ -845,7 +846,14 @@ class SqlKnowlabRepository(SqlToolCandidates):
         )
         if request_ids is not None:
             query = query.where(KnowbotPlatformGrant.request_id.in_(request_ids))
-        return [_grant(r) for r in (await self.session.execute(query)).scalars()]
+        return [
+            _grant(r)
+            for r in (
+                await self.session.execute(
+                    query.execution_options(populate_existing=True)
+                )
+            ).scalars()
+        ]
 
     async def update_grant(self, grant_id: uuid.UUID, **changes: Any) -> None:
         unknown = set(changes) - GRANT_FIELDS
@@ -893,7 +901,14 @@ class SqlKnowlabRepository(SqlToolCandidates):
             .where(KnowbotWorkdraftProposal.request_id == request_id)
             .order_by(KnowbotWorkdraftProposal.proposed_at, KnowbotWorkdraftProposal.id)
         )
-        return [_proposal(r) for r in (await self.session.execute(query)).scalars()]
+        return [
+            _proposal(r)
+            for r in (
+                await self.session.execute(
+                    query.execution_options(populate_existing=True)
+                )
+            ).scalars()
+        ]
 
     async def update_proposal(self, proposal_id: uuid.UUID, **changes: Any) -> None:
         unknown = set(changes) - PROPOSAL_FIELDS

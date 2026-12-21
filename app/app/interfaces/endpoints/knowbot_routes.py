@@ -67,6 +67,7 @@ from app.application.services.knowbot_service import KnowbotCreationService, par
 from app.application.services.knowbot_workdraft import KnowbotWorkdraftService
 from app.application.services.lab_desk import (
     AssignmentChange,
+    Item,
     LabDesk,
     changed,
     unavailable,
@@ -81,6 +82,7 @@ from app.application.services.method_drafts import (
     SpawnGapChildIn,
     StudioEdit,
 )
+from app.application.services.program_reviews import ProgramReviews
 from app.application.services.studio_copies import CopyBasis, working_copy
 from app.bootstrap.knowbots import (
     formal_method_service,
@@ -121,6 +123,11 @@ from app.domain.knowbots.platform_grants import (
     GrantImpact,
     GrantWithdrawal,
     LightAcceptanceIn,
+)
+from app.domain.knowbots.program_review import (
+    ProgramDecision,
+    ReviewChoice,
+    SuggestProgram,
 )
 from app.domain.knowbots.selection import NodeEdit
 from app.domain.knowbots.test_run import AuthorPermissionDecision
@@ -500,17 +507,54 @@ def _desk(board: KnowbotBoard, admin: Principal) -> LabDesk:
     return LabDesk(board, admin, check_lab_relationship, can_review)
 
 
-async def assigned_admin(admin: Admin, board: Board, request: Request) -> Principal:
+async def _assignment(desk: LabDesk, request: Request, *, write: bool) -> Item:
     try:
-        await _desk(board, admin).require(
+        return await desk.require(
             request.path_params,
-            write=request.method != "GET",
+            write=write,
             operation=request.scope["endpoint"].__name__,
             assignment=request.headers.get("X-Lab-Assignment"),
         )
     except ValueError:
         raise unavailable() from None
+
+
+async def _studio_request(desk: LabDesk, item: Item) -> bool:
+    row = await desk.repo.get_workdraft(item.life.request.id)
+    return bool(
+        (row and row.method_id)
+        or item.life.request.idea.get("kind") == "method_contract_v2"
+    )
+
+
+async def assigned_admin(admin: Admin, board: Board, request: Request) -> Principal:
+    desk = _desk(board, admin)
+    item = await _assignment(desk, request, write=request.method != "GET")
+    if request.scope["endpoint"].__name__ in {
+        "operator_preview",
+        "operator_publish",
+        "operator_rounds",
+        "operator_round",
+    } and await _studio_request(desk, item):
+        raise unavailable()
     return admin
+
+
+async def workdraft_assignment(
+    admin: Admin, board: Board, request: Request
+) -> tuple[LabDesk, Item, bool]:
+    desk = _desk(board, admin)
+    item = await _assignment(desk, request, write=False)
+    studio = await _studio_request(desk, item)
+    if not studio and request.method != "GET":
+        if await _assignment(
+            desk, request, write=True
+        ) != item or await _studio_request(desk, item):
+            raise changed()
+    return desk, item, studio
+
+
+AssignedDraft = Annotated[tuple[LabDesk, Item, bool], Depends(workdraft_assignment)]
 
 
 Assigned = Annotated[Principal, Depends(assigned_admin)]
@@ -764,23 +808,40 @@ async def _operator_workdraft(
 
 @admin_router.get("/knowbot-requests/{request_id}/workdraft")
 async def operator_workdraft(
-    _: Assigned, workdrafts: Workdrafts, props: Proposals, request_id: ItemId
+    access: AssignedDraft,
+    workdrafts: Workdrafts,
+    props: Proposals,
+    request_id: ItemId,
+    methods: FormalMethods,
 ) -> JSONResponse:
-    """平台孵化的工作稿（孵化授权已生效才看得到）：格子、出处、运营的提议。"""
+    desk, item, studio = access
+    if studio:
+        return _ok(await ProgramReviews(methods).operator(desk, item))
     return _ok(await _operator_workdraft(request_id, workdrafts, props))
 
 
 @admin_router.post("/knowbot-requests/{request_id}/workdraft/proposals")
 async def propose(
-    admin: Assigned,
-    body: ProposalsIn,
+    access: AssignedDraft,
+    body: ProposalsIn | SuggestProgram,
     workdrafts: Workdrafts,
     props: Proposals,
     request_id: ItemId,
+    methods: FormalMethods,
 ) -> JSONResponse:
-    """运营改格子：存成提议，作者在 web端接受了才进稿。套不上现稿的回 400。"""
+    desk, item, studio = access
+    if isinstance(body, SuggestProgram):
+        if not studio:
+            raise unavailable()
+        return _ok(
+            await ProgramReviews(methods).operator(desk, item, suggestion=body), 201
+        )
+    if studio:
+        raise unavailable()
     await props.propose(
-        request_id, admin.subject, [p.model_dump(mode="json") for p in body.proposals]
+        request_id,
+        desk.actor.subject,
+        [p.model_dump(mode="json") for p in body.proposals],
     )
     return _ok(await _operator_workdraft(request_id, workdrafts, props), 201)
 
@@ -789,13 +850,20 @@ async def propose(
     "/knowbot-requests/{request_id}/workdraft/proposals/{proposal_id}/withdraw"
 )
 async def withdraw_proposal(
-    _: Assigned,
+    access: AssignedDraft,
     workdrafts: Workdrafts,
     props: Proposals,
     request_id: ItemId,
     proposal_id: ItemId,
+    methods: FormalMethods,
 ) -> JSONResponse:
-    """收回还没处理的提议。"""
+    desk, item, studio = access
+    if studio:
+        return _ok(
+            await ProgramReviews(methods).operator(
+                desk, item, withdraw=parse_id(proposal_id, "proposal")
+            )
+        )
     await props.withdraw(request_id, proposal_id)
     return _ok(await _operator_workdraft(request_id, workdrafts, props))
 
@@ -1414,6 +1482,30 @@ async def patch_method_draft(
     methods: FormalMethods,
 ) -> JSONResponse:
     return _ok(await methods.edit_from_studio(principal.subject, method_id, body))
+
+
+@web_router.get("/method-drafts/{method_id}/program-review")
+async def program_review(
+    principal: User,
+    method_id: ItemId,
+    revision: Annotated[int, Query(ge=0)],
+    methods: FormalMethods,
+) -> JSONResponse:
+    ctx = await ProgramReviews(methods).author(principal.subject, method_id, revision)
+    return _ok({"review": ctx.author_view() if ctx else None})
+
+
+@web_router.post("/method-drafts/{method_id}/program-review")
+async def review_program_proposal(
+    principal: User,
+    method_id: ItemId,
+    body: ReviewChoice | ProgramDecision,
+    methods: FormalMethods,
+) -> JSONResponse:
+    reviews = ProgramReviews(methods)
+    if isinstance(body, ProgramDecision):
+        return _ok(await reviews.reject(principal.subject, method_id, body))
+    return _ok({"review": await reviews.choose(principal.subject, method_id, body)})
 
 
 @web_router.post("/method-drafts/{method_id}/runtime-anchor")

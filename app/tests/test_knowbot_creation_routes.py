@@ -103,6 +103,11 @@ def wired(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(auth_middleware, "web_auth_service", web)
     monkeypatch.setattr(auth_middleware, "admin_auth_service", admin)
+    from app.application.services.formal_methods import FormalMethodService
+
+    app.dependency_overrides[knowbot_routes.formal_service] = lambda: (
+        FormalMethodService(repo, runtime)
+    )
     app.dependency_overrides[knowbot_routes.service] = lambda: svc
     app.dependency_overrides[knowbot_routes.expert_service] = lambda: experts
     app.dependency_overrides[knowbot_routes.delivery_service] = lambda: deliveries

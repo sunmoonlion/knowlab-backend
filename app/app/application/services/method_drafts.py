@@ -97,6 +97,7 @@ class StudioEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(strict=True, ge=0)
     elements: dict[str, Any]
+    program_proposal_id: uuid.UUID | None = None
     program_access: AccessRequirement | None = None
     program_contract_digest: str | None = Field(
         default=None, pattern=r"^sha256:[a-f0-9]{64}$"

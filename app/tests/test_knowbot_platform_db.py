@@ -22,6 +22,7 @@ from tests.test_knowbot_repository_db import ROOT, _drop, _run, _schema, _versio
 
 TARGET = ROOT / "alembic/versions/20261029_0019_platform_grants.py"
 BINDING = ROOT / "alembic/versions/20261217_0037_round_grant.py"
+REVIEWS = ROOT / "alembic/versions/20261221_0039_program_reviews.py"
 OWNER = "user-123"
 REQUEST, DRAFT = uuid.UUID(int=1), uuid.UUID(int=11)
 IDEA = request_body()["idea"]
@@ -193,7 +194,9 @@ async def test_platform_grants_migrate_round_trip_and_hold() -> None:
                             lambda conn: _run(conn, [BINDING], "downgrade")
                         )
                 await fixture.rollback()
-            await c.run_sync(lambda conn: _run(conn, [BINDING, TARGET], "downgrade"))
+            await c.run_sync(
+                lambda conn: _run(conn, [REVIEWS, BINDING, TARGET], "downgrade")
+            )
         async with engine.begin() as c:
             tables = {
                 r[0]
@@ -206,7 +209,7 @@ async def test_platform_grants_migrate_round_trip_and_hold() -> None:
             }
             assert "knowbot_platform_grant" not in tables
         async with engine.begin() as c:
-            await c.run_sync(lambda conn: _run(conn, [TARGET, BINDING]))
+            await c.run_sync(lambda conn: _run(conn, [TARGET, BINDING, REVIEWS]))
     finally:
         await _drop(engine, schema)
 

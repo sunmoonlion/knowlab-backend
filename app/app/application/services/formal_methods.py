@@ -410,6 +410,16 @@ class FormalMethodService:
         from app.application.services.method_drafts import MethodDraftService
 
         patch = await self.prepare_studio_edit(owner, method_id, body)
+        if body.program_proposal_id:
+            from app.application.services.program_reviews import ProgramReviews
+
+            return await ProgramReviews(self).accept(
+                owner,
+                method_id,
+                body.program_proposal_id,
+                body.program_contract_digest,
+                patch,
+            )
         return await MethodDraftService(self.repo).patch(owner, method_id, patch)
 
     async def prepare_studio_edit(

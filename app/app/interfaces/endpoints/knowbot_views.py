@@ -84,10 +84,13 @@ def grant_view(found: GrantRecord, now: datetime, *, admin: bool) -> dict[str, A
 def version_view(
     found: RequestVersionRecord, life: Life, *, admin: bool
 ) -> dict[str, Any]:
+    studio = admin and found.idea.get("kind") == "method_contract_v2"
     view: dict[str, Any] = {
         "version": found.version,
-        "idea": found.idea,
-        "cases": found.cases,
+        "idea": {"kind": "method_contract_v2", "purpose": found.idea.get("purpose")}
+        if studio
+        else found.idea,
+        "cases": [] if studio else found.cases,
         "consent_version": found.consent_version,
         "created_at": iso(found.created_at),
         "acceptance": acceptance_view(life.acceptances.get(found.version), admin=admin),
