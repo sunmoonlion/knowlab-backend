@@ -11,6 +11,71 @@ from tests.test_knowbot_repository_db import db as db
 
 
 @pytest.mark.asyncio
+async def test_comparison_derives_baseline_from_saved_tool(db, monkeypatch):
+    from uuid import UUID
+
+    from app.application.services.method_drafts import MethodDraftService
+    from app.application.services.program_checks import review_samples
+    from app.domain.knowbots.formal_method import ToolProcedure
+    from app.domain.knowbots.managed_capabilities_generated import SampleComparison
+    from tests.test_formal_method_execution import prepared as prepare_execution
+
+    async with db() as session:
+        repo = SqlKnowlabRepository(session)
+        _, runtime, service, mid, command = await prepare_execution(
+            repo, carrier="registered_script"
+        )
+        draft = await MethodDraftService(repo).check_page(
+            OWNER, str(mid), command.revision, "tool"
+        )
+        assert isinstance(draft.procedure, ToolProcedure)
+        original = draft.procedure.implementation
+        seen = []
+
+        async def compare(engine, owner, query):
+            assert engine == "knowbench" and owner == OWNER
+            assert query.baseline_digest == original.digest
+            assert query.baseline_version == int(original.version)
+            seen.append(query)
+            return SampleComparison(
+                query=query,
+                baseline=None,
+                candidate=None,
+                same_inputs=None,
+                same_environment=None,
+                same_expectations=None,
+                same_outputs=None,
+            )
+
+        monkeypatch.setattr(runtime, "program_samples", compare, raising=False)
+
+        source_id = UUID(original.source)
+
+        async def read(subject=OWNER, rev=command.revision, source=source_id):
+            return await review_samples(
+                service,
+                subject,
+                str(mid),
+                rev,
+                source,
+                int(original.version) + 1,
+                "sha256:" + "a" * 64,
+                None,
+                None,
+            )
+
+        with pytest.raises(NotFoundError):
+            await read(subject="not-the-author")
+        with pytest.raises(ConcurrencyConflictError):
+            await read(rev=command.revision + 1)
+        with pytest.raises(ConcurrencyConflictError):
+            await read(source=uuid4())
+        assert not seen
+        assert (await read())["candidate"] is None
+        assert len(seen) == 1 and not runtime.submitted
+
+
+@pytest.mark.asyncio
 async def test_program_history_rechecks_the_author_suite_and_revision(db, monkeypatch):
     from datetime import UTC, datetime
     from unittest.mock import AsyncMock

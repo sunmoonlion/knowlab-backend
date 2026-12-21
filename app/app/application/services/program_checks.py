@@ -12,6 +12,58 @@ from app.domain.knowbots.formal_method_execution import (
     FormalTestSuite,
     ProgramTrialPage,
 )
+from app.domain.knowbots.managed_capabilities_generated import SampleQuery
+
+
+async def review_samples(
+    methods,
+    owner,
+    method_id,
+    revision,
+    source_id,
+    version,
+    digest,
+    older_baseline,
+    older_candidate,
+):
+    """The tool author's saved binding determines the original version."""
+    drafts = MethodDraftService(methods.repo)
+    row, draft = await drafts.page(owner, method_id, revision, "tool")
+    original = (
+        draft.procedure.implementation
+        if isinstance(draft.procedure, ToolProcedure)
+        else None
+    )
+    if (
+        not original
+        or original.kind != "registered_script"
+        or original.source != str(source_id)
+        or not original.version.isascii()
+        or not original.version.isdecimal()
+        or not 1 <= len(original.version) <= 10
+        or original.version.startswith("0")
+        or int(original.version) > 2147483647
+        or original.version == str(version)
+    ):
+        raise ConcurrencyConflictError(
+            "Review the bound program", code="method_resource_changed"
+        )
+    query = SampleQuery(
+        source_id=source_id,
+        version=version,
+        digest=digest,
+        baseline_version=int(original.version),
+        baseline_digest=original.digest,
+        older_baseline=older_baseline,
+        older_candidate=older_candidate,
+    )
+    comparison = await methods.runtimes.program_samples("knowbench", owner, query)
+    current, saved = await drafts.page(owner, method_id, revision, "tool")
+    if current.id != row.id or saved.procedure != draft.procedure:
+        raise ConcurrencyConflictError(
+            "Reopen the current draft", code="workdraft_revision"
+        )
+    return comparison.model_dump(mode="json")
 
 
 def _view(record, suites, draft, revision):

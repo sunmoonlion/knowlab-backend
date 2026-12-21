@@ -1517,6 +1517,38 @@ async def tool_program(
     )
 
 
+@web_router.get(
+    "/method-drafts/{method_id}/resources/programs/{source_id}/{version}/samples"
+)
+async def program_samples(
+    principal: User,
+    methods: FormalMethods,
+    method_id: ItemId,
+    source_id: UUID,
+    version: Annotated[int, Path(ge=1, le=2147483647)],
+    revision: Annotated[int, Query(ge=0)],
+    digest: Annotated[str, Query(pattern=r"^sha256:[a-f0-9]{64}$")],
+    older_baseline: UUID | None = None,
+    older_candidate: UUID | None = None,
+):
+    """Tool step ③ compares existing center trials before adopting an upgrade."""
+    from app.application.services.program_checks import review_samples
+
+    return _ok(
+        await review_samples(
+            methods,
+            principal.subject,
+            method_id,
+            revision,
+            source_id,
+            version,
+            digest,
+            older_baseline,
+            older_candidate,
+        )
+    )
+
+
 class IncubationAssetSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     asset_id: UUID

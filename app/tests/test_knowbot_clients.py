@@ -106,7 +106,7 @@ async def test_program_recommendation_is_unique_presentation_only():
         "category": "",
         "recommended": True,
     }
-    data = {
+    data: dict[str, list[dict | None]] = {
         "items": [source, {**source, "version": "2"}],
         "labels": [label, {**label, "recommended": False}],
     }
@@ -149,6 +149,56 @@ async def test_author_catalog_uses_method_skill_center_with_pagination():
         )
         == []
     )
+
+
+@pytest.mark.asyncio
+async def test_program_samples_reject_mismatched_pins_and_unverified_claims():
+    from uuid import uuid4
+
+    from app.domain.knowbots.managed_capabilities_generated import SampleQuery
+
+    query = SampleQuery(
+        source_id=uuid4(),
+        version=3,
+        digest="sha256:" + "6" * 64,
+        baseline_version=1,
+        baseline_digest="sha256:" + "8" * 64,
+        older_candidate=uuid4(),
+    )
+    params = query.model_dump(mode="json", exclude_none=True)
+    data = dict(
+        query=query.model_dump(mode="json"),
+        baseline=None,
+        candidate=None,
+        same_inputs=None,
+        same_expectations=None,
+        same_outputs=None,
+        same_environment=None,
+    )
+
+    def handler(request):
+        assert request.method == "GET"
+        assert request.url.path.endswith(
+            "/users/me/formal-method-sources/program-samples"
+        )
+        assert dict(request.url.params) == {k: str(v) for k, v in params.items()}
+        return httpx.Response(200, json=reply)
+
+    clients = RuntimeTestClients(
+        KNOWBENCH, oidc_client=FakeOidc(), transport=httpx.MockTransport(handler)
+    )
+    reply = data
+    assert (await clients.program_samples("knowbench", "me", query)).query == query
+    for change in (
+        dict(query={**params, "baseline_version": 2}),
+        dict(query={**params, "older_candidate": str(uuid4())}),
+        dict(same_outputs=True),
+        dict(same_inputs=True, same_environment=True, same_outputs=True),
+        dict(arguments={"orders": []}),
+    ):
+        reply = {**data, **change}
+        with pytest.raises(BadGatewayError):
+            await clients.program_samples("knowbench", "me", query)
 
 
 @pytest.mark.asyncio

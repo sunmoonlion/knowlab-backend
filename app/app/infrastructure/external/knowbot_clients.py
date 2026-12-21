@@ -26,7 +26,11 @@ from app.application.errors.exceptions import (
     ServiceUnavailableError,
 )
 from app.domain.knowbots.incubation import IncubationRequestV1, IncubationResultV1
-from app.domain.knowbots.managed_capabilities_generated import ProgramInterface
+from app.domain.knowbots.managed_capabilities_generated import (
+    ProgramInterface,
+    SampleComparison,
+    SampleQuery,
+)
 from app.domain.knowbots.manual_release import manifest_digest
 from app.domain.knowbots.test_execution import TestExecutionV1
 from app.domain.knowbots.test_run import (
@@ -318,6 +322,30 @@ class RuntimeTestClients:
         except (ValueError, TypeError) as exc:
             raise BadGatewayError(
                 "Invalid formal method source catalog", code="formal_sources_invalid"
+            ) from exc
+
+    async def program_samples(
+        self, runtime: str, subject: str, query: SampleQuery
+    ) -> SampleComparison:
+        params = urlencode(query.model_dump(mode="json", exclude_none=True))
+        status, body = await self._client(runtime).request(
+            "GET",
+            f"{USERS}/{quote(subject, safe='')}/formal-method-sources"
+            f"/program-samples?{params}",
+            accept=(404, 409),
+        )
+        if status in (404, 409):
+            raise ConcurrencyConflictError(
+                "Review the two program versions", code="method_resource_changed"
+            )
+        try:
+            page = SampleComparison.model_validate(body)
+            if page.query != query:
+                raise ValueError("Changed trial scope")
+            return page
+        except (TypeError, ValueError) as exc:
+            raise BadGatewayError(
+                "Invalid program comparison", code="formal_sources_invalid"
             ) from exc
 
     async def program_interface(

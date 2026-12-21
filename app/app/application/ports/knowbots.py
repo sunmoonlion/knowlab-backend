@@ -12,7 +12,11 @@ from typing import Any, Protocol
 
 from app.application.ports.workshop_editor import ToolCandidates
 from app.domain.knowbots.incubation import IncubationRequestV1, IncubationResultV1
-from app.domain.knowbots.managed_capabilities_generated import ProgramInterface
+from app.domain.knowbots.managed_capabilities_generated import (
+    ProgramInterface,
+    SampleComparison,
+    SampleQuery,
+)
 from app.domain.knowbots.test_run import (
     AnswersV1,
     AnyRunRequest,
@@ -1030,6 +1034,10 @@ class RuntimeTestClient(Protocol):
     async def formal_method_sources(
         self, runtime: str, subject: str
     ) -> dict[str, Any]: ...
+
+    async def program_samples(
+        self, runtime: str, subject: str, query: SampleQuery
+    ) -> SampleComparison: ...
 
     async def program_interface(
         self,
