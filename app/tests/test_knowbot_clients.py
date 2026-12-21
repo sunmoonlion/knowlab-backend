@@ -118,8 +118,55 @@ async def test_program_recommendation_is_unique_presentation_only():
     result = await client.formal_method_sources("knowbench", "author")
     assert result["labels"] == data["labels"]
     assert "recommended" not in result["items"][0]
+    data["items"] = [{**source, "entry": "cli"}, {**source, "entry": "function:run"}]
+    data["labels"] = [label, label]
+    assert (await client.formal_method_sources("knowbench", "author"))["labels"] == [
+        label,
+        label,
+    ]
+    for collision in (
+        {**source, "entry": "cli"},
+        {**source, "digest": "sha256:" + "d" * 64},
+        {**source, "version": "2"},
+    ):
+        data["items"][1] = collision
+        with pytest.raises(BadGatewayError):
+            await client.formal_method_sources("knowbench", "author")
+    data["items"][1] = {**source, "entry": "function:run"}
+    data["labels"][1] = {**label, "recommended": False}
+    with pytest.raises(BadGatewayError):
+        await client.formal_method_sources("knowbench", "author")
+    data["items"][1] = {**source, "version": "2"}
     for invalid in (None, label, {**label, "recommended": 0}):
         data["labels"][1] = invalid
+        with pytest.raises(BadGatewayError):
+            await client.formal_method_sources("knowbench", "author")
+
+
+@pytest.mark.asyncio
+async def test_installed_skill_title_is_display_only():
+    asset = "7346afa9-7309-4b5a-9617-8492db589bf0"
+    item = dict(
+        kind="skill_instruction",
+        source=f"skill:{asset}",
+        version="2",
+        asset_id=asset,
+        asset_revision=4,
+        digest="sha256:" + "f" * 64,
+        entry="SKILL.md",
+        license_basis="pending",
+    )
+    label = dict(title="核对签收", purpose="标出冲突", category="")
+    data: dict[str, list] = {"items": [item], "labels": [label]}
+    client = RuntimeTestClients(
+        KNOWBENCH,
+        oidc_client=FakeOidc(),
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=data)),
+    )
+    result = await client.formal_method_sources("knowbench", "author")
+    assert result["labels"] == [label] and "title" not in result["items"][0]
+    for bad in (None, {**label, "content": "private"}, {**label, "recommended": True}):
+        data["labels"][0] = bad
         with pytest.raises(BadGatewayError):
             await client.formal_method_sources("knowbench", "author")
 

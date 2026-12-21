@@ -25,6 +25,7 @@ from app.application.errors.exceptions import (
     ConcurrencyConflictError,
     ServiceUnavailableError,
 )
+from app.domain.knowbots.formal_method_admission import FormalMethodSource
 from app.domain.knowbots.incubation import IncubationRequestV1, IncubationResultV1
 from app.domain.knowbots.managed_capabilities_generated import (
     ProgramInterface,
@@ -275,8 +276,6 @@ class RuntimeTestClients:
         return {"digest": fingerprint, "patterns": body["patterns"], **features}
 
     async def formal_method_sources(self, runtime: str, subject: str) -> dict[str, Any]:
-        from app.domain.knowbots.formal_method_admission import FormalMethodSource
-
         _, body = await self._client(runtime).request(
             "GET", f"{USERS}/{quote(subject, safe='')}/formal-method-sources"
         )
@@ -295,26 +294,21 @@ class RuntimeTestClients:
             if any(item.lookup and item.asset_id is not None for item in items):
                 raise ValueError("Lookup catalog contains a private installation")
             labels = []
-            recommendations = set()
+            programs = _ProgramCatalog()
             for item, raw in zip(items, body["labels"], strict=True):
                 if item.kind == "registered_script":
                     label = _ProgramText.model_validate(raw)
-                    if label.recommended:
-                        if (
-                            item.license_basis == "pending"
-                            or item.source in recommendations
-                        ):
-                            raise ValueError("Invalid program recommendation")
-                        recommendations.add(item.source)
+                    programs.check(item, label)
                     labels.append(label.model_dump())
                     continue
-                if raw is not None and item.kind != "mcp":
+                if item.kind in ("skill_instruction", "skill_script") or (
+                    item.kind == "mcp" and raw is not None
+                ):
+                    labels.append(_ResourceText.model_validate(raw).model_dump())
+                elif raw is None:
+                    labels.append(None)
+                else:
                     raise ValueError("Unexpected display text for source")
-                labels.append(
-                    _OperationText.model_validate(raw).model_dump()
-                    if raw is not None
-                    else None
-                )
             return {
                 "items": [item.model_dump(mode="json") for item in items],
                 "labels": labels,
@@ -775,7 +769,7 @@ class KnowmartDeliveryClient:
         )
 
 
-class _OperationText(BaseModel):
+class _ResourceText(BaseModel):
     """Visible only in the live picker. It is never part of a procedure."""
 
     model_config = ConfigDict(extra="forbid")
@@ -784,5 +778,29 @@ class _OperationText(BaseModel):
     category: str = Field(max_length=80)
 
 
-class _ProgramText(_OperationText):
+class _ProgramText(_ResourceText):
     recommended: bool = Field(strict=True)
+
+
+class _ProgramCatalog:
+    """A recommendation belongs to a version. Each launch choice remains distinct."""
+
+    def __init__(self):
+        self.versions: dict[tuple[str, str], tuple[str, _ProgramText]] = {}
+        self.entries: set[tuple[str, str, str]] = set()
+        self.recommended: dict[str, str] = {}
+
+    def check(self, item: FormalMethodSource, label: _ProgramText) -> None:
+        version = (item.source, item.version)
+        pin = (item.digest, label)
+        if self.versions.setdefault(version, pin) != pin:
+            raise ValueError("Conflicting program version")
+        entry = (*version, item.entry)
+        if entry in self.entries:
+            raise ValueError("Duplicate program entry")
+        self.entries.add(entry)
+        if label.recommended and (
+            item.license_basis == "pending"
+            or self.recommended.setdefault(*version) != item.version
+        ):
+            raise ValueError("Invalid program recommendation")
