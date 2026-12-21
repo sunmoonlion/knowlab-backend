@@ -173,6 +173,8 @@ class WorkshopEditor:
             not trial
             or trial["state"] != "succeeded"
             or trial["comparison"] != "matched"
+            or trial["requested_python"]
+            != candidate["source"]["program_contract"]["environment"]["version"]
             or not trial["received_inputs"]
         ):
             raise ConcurrencyConflictError(

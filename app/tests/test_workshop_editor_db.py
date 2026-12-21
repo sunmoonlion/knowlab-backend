@@ -140,6 +140,8 @@ async def test_one_registration_across_save_conflict(db, interrupt):
     )
     commands = []
     verified_inputs = False
+    requested = "3.13"
+    observed = dict(version="3.13.14", fingerprint="c" * 64)
     async with db() as session:
         repo = SqlKnowlabRepository(session)
         drafts = MethodDraftService(repo)
@@ -150,7 +152,7 @@ async def test_one_registration_across_save_conflict(db, interrupt):
         mid = view["method_id"]
         revision = view["revision"]
 
-        async def serve(request):
+        async def serve(request: httpx.Request) -> httpx.Response:
             assert not session.in_transaction()
             assert request.headers["Authorization"] == "Bearer user-only"
             assert request.headers["X-Owner-Digest"] == "owner"
@@ -187,7 +189,8 @@ async def test_one_registration_across_save_conflict(db, interrupt):
                     state="succeeded",
                     source=pin,
                     entry="script_file",
-                    environment="3.13",
+                    requested_python=requested,
+                    verified_environment=observed,
                     arguments={"order": "42"},
                     expected={"receipt": "sent"},
                     actual={"receipt": "sent"},
@@ -305,6 +308,17 @@ async def test_one_registration_across_save_conflict(db, interrupt):
         assert "adopt" not in commands
         verified_inputs = True
         if interrupt == "none":
+            verified = observed
+            for invalid in [None, dict(verified, version="3.12.1")]:
+                observed = invalid
+                with pytest.raises(BadGatewayError):
+                    await editor.adopt(adoption)
+            observed = verified
+            requested = "3.13.14"
+            with pytest.raises(ConcurrencyConflictError):
+                await editor.adopt(adoption)
+            assert "adopt" not in commands
+            requested = "3.13"
             assert (await editor.adopt(adoption))["state"] == "bound"
         else:
             with pytest.raises(

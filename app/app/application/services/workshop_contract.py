@@ -96,6 +96,16 @@ def _matches(
         expected = (
             command.get("operation") or command.get("trial_id") or body.get("trial_id")
         )
+        observed = result.get("verified_environment")
+        if observed:
+            version = observed["version"]
+            if result["requested_python"] not in (
+                version,
+                version.rsplit(".", 1)[0],
+            ) or result["failure"] in ("environment", "delivery"):
+                return False
+        elif result.get("state") == "succeeded":
+            return False
         return (
             "task_id" in result
             and (not expected or result.get("trial_id") == expected)
