@@ -283,7 +283,11 @@ async def test_binding_checks_the_exact_center_version_and_only_the_edited_field
         original = (await c.post(base, headers=WEB, json=body)).json()
         url = f"{base}/{original['method_id']}"
         resources = f"{url}/resources/programs/{program.source_id}/1"
-        params = {"revision": original["revision"], "digest": program.digest}
+        params = {
+            "revision": original["revision"],
+            "digest": program.digest,
+            "entry": program.entry,
+        }
         invalid = {**params, "revision": original["revision"] + 1}
         assert (await c.get(resources, params=invalid)).status_code == 409
         inspected.assert_not_awaited()
@@ -296,7 +300,7 @@ async def test_binding_checks_the_exact_center_version_and_only_the_edited_field
             == (procedure["outputs"]["rows"]["schema"])
         )
         inspected.assert_awaited_once_with(
-            "knowbench", OWNER, program.source_id, 1, program.digest
+            "knowbench", OWNER, program.source_id, 1, program.digest, program.entry
         )
         edit = {
             "revision": original["revision"],

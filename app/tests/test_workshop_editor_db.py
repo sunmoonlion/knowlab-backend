@@ -116,6 +116,28 @@ def form():
 @pytest.mark.parametrize("interrupt", ["lost", "edited", "revoked", "none"])
 async def test_one_registration_across_save_conflict(db, interrupt):
     contract, source, program = assets()
+    multiple = interrupt == "none"
+    if multiple:
+        contract = dict(
+            contract,
+            alternatives=[
+                dict(
+                    kind="function",
+                    path="main.py",
+                    name="issue",
+                    bindings={"order": "order"},
+                    result_field=None,
+                )
+            ],
+        )
+        source["entry"] = "function:issue"
+        program = program.model_copy(
+            update=dict(
+                entry=source["entry"],
+                kind="function",
+                contract_digest="sha256:" + manifest_digest(contract),
+            )
+        )
     runtime = RuntimeTestClients()
     runtime.formal_method_sources = AsyncMock(return_value={"items": [source]})
     runtime.program_interface = AsyncMock(return_value=program)
@@ -191,7 +213,8 @@ async def test_one_registration_across_save_conflict(db, interrupt):
                     created_at="2026-12-20T10:32:00Z",
                     state="succeeded",
                     source=pin,
-                    entry="script_file",
+                    entry=program.kind,
+                    **({"entry_key": program.entry} if multiple else {}),
                     requested_python=requested,
                     verified_environment=observed,
                     arguments={"order": "42"},
@@ -219,6 +242,7 @@ async def test_one_registration_across_save_conflict(db, interrupt):
                 assert action in ("adopt", "check_adoption")
                 assert cmd["operation_id"] == str(op)
                 assert cmd["review"]["trial_id"] == str(trial)
+                assert cmd["review"]["entry"] == program.entry
                 if action == "adopt":
                     if interrupt == "lost":
                         raise httpx.ReadTimeout("lost")
@@ -288,7 +312,7 @@ async def test_one_registration_across_save_conflict(db, interrupt):
                     program_access=preview["program_access"],
                     instructions="Check order",
                     stop_conditions=["No data"],
-                    entry="main.py",
+                    entry=program.entry,
                     ai_role="not_required",
                     contract_digest=preview["contract_digest"],
                 ),
@@ -312,6 +336,15 @@ async def test_one_registration_across_save_conflict(db, interrupt):
         assert "adopt" not in commands
         verified_inputs = True
         if interrupt == "none":
+            swapped = adoption.model_copy(
+                update={
+                    "binding": adoption.binding.model_copy(
+                        update={"entry": "script_file"}
+                    )
+                }
+            )
+            with pytest.raises(ConcurrencyConflictError):
+                await editor.adopt(swapped)
             verified = observed
             for invalid in [None, dict(verified, version="3.12.1")]:
                 observed = invalid

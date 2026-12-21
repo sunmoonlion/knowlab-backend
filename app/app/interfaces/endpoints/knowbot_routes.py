@@ -1600,11 +1600,12 @@ async def tool_program(
     version: Annotated[int, Path(ge=1, le=2147483647)],
     revision: Annotated[int, Query(ge=0)],
     digest: Annotated[str, Query(pattern=r"^sha256:[a-f0-9]{64}$")],
+    entry: Annotated[str, Query(min_length=1, max_length=200)],
 ) -> JSONResponse:
-    """Preview one program against this author's open tool draft."""
+    """Preview one version and entry against this author's open tool draft."""
     return _ok(
         await methods.tool_program(
-            principal.subject, method_id, revision, source_id, version, digest
+            principal.subject, method_id, revision, source_id, version, digest, entry
         )
     )
 

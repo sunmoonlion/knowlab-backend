@@ -234,6 +234,7 @@ async def test_program_interface_rejects_other_pins_extra_fields_and_withdrawal(
             f"/users/me/formal-method-sources/programs/{source}/4"
         )
         assert request.url.params["digest"] == digest
+        assert request.url.params["entry"] == "dates.py"
         return httpx.Response(status, json=reply)
 
     clients = RuntimeTestClients(
@@ -241,13 +242,16 @@ async def test_program_interface_rejects_other_pins_extra_fields_and_withdrawal(
     )
 
     async def get():
-        return await clients.program_interface("knowbench", "me", source, 4, digest)
+        return await clients.program_interface(
+            "knowbench", "me", source, 4, digest, "dates.py"
+        )
 
     reply = data
     assert (await get()).entry == "dates.py"
     for change in (
         {"source_id": str(uuid4())},
         {"version": 5},
+        {"entry": "cli"},
         {"digest": "sha256:" + "1" * 64},
         {"content": "private"},
         {"input_schema": {"type": "object"}},

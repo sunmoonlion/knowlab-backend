@@ -173,6 +173,12 @@ class WorkshopEditor:
             not trial
             or trial["state"] != "succeeded"
             or trial["comparison"] != "matched"
+            or trial.get("entry_key")
+            != (
+                request.binding.entry
+                if candidate["source"]["program_contract"].get("alternatives")
+                else None
+            )
             or trial["requested_python"]
             != candidate["source"]["program_contract"]["environment"]["version"]
             or not trial["received_inputs"]

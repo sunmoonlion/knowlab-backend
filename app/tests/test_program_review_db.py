@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
 from app.application.services.formal_methods import FormalMethodService
@@ -29,16 +30,18 @@ from app.infrastructure.external.knowbot_clients import RuntimeTestClients
 from app.infrastructure.repositories.knowbots import SqlKnowlabRepository
 from tests.knowbot_fakes import OWNER, all_clear, distinct_accounts
 from tests.test_auth_routes_security import session
+from tests.test_knowbot_repository_db import ROOT, _run, service
 from tests.test_knowbot_repository_db import db as db
-from tests.test_knowbot_repository_db import service
 from tests.test_workshop_editor_db import assets
 
 
 def edit(program, revision, proposal_id=None):
     contract, _, _ = assets()
     assert program.program_access
+    ports = direct_ports(program)
     binding = ToolBinding(
-        **direct_ports(program),
+        inputs=ports["inputs"],
+        outputs=ports["outputs"],
         instructions="Private author instructions",
         stop_conditions=("Private stop conditions",),
         entry=program.entry,
@@ -106,7 +109,8 @@ async def test_proposal_only_for_an_accepted_assignment(db, outcome):
             update={"version": 3, "digest": "sha256:" + "d" * 64}
         )
 
-        def interface(engine, subject, sid, version, digest):
+        def interface(engine, subject, sid, version, digest, entry):
+            assert entry in (original.entry, "function:other")
             assert subject == OWNER and sid == original.source_id
             assert version in (2, 3)
             return {2: original, 3: replacement}[version]
@@ -173,12 +177,44 @@ async def test_proposal_only_for_an_accepted_assignment(db, outcome):
                     }
                 ),
             )
+        with pytest.raises(ConcurrencyConflictError):
+            await service_reviews.choose(
+                OWNER,
+                mid,
+                choice.model_copy(
+                    update={
+                        "candidate": pin(replacement).model_copy(
+                            update={"entry": "function:other"}
+                        )
+                    }
+                ),
+            )
         scoped = await service_reviews.choose(OWNER, mid, choice)
+        if outcome == "accept":
+            path = ROOT / "alembic/versions/20261221_0040_review_entries.py"
+            with pytest.raises(DBAPIError, match="Preserve author selections"):
+                async with conn.begin_nested():
+                    await conn.run_sync(
+                        lambda s: _run(s.connection(), [path], "downgrade")
+                    )
+            with pytest.raises(DBAPIError, match="review_entries"):
+                async with conn.begin_nested():
+                    await conn.execute(
+                        text(
+                            "UPDATE knowbot_program_review "
+                            "SET candidate=candidate-'entry'"
+                        )
+                    )
+            await conn.rollback()
         with pytest.raises(ConcurrencyConflictError):
             await service_reviews.choose(OWNER, mid, choice)
         review_id = UUID(scoped["previous"])
         pair = (await service_reviews.operator(desk, item))["review"]
-        assert pair and pair["current"] == 2 and pair["candidate"]["version"] == 3
+        assert (
+            isinstance(pair, dict)
+            and pair["current"] == 2
+            and pair["candidate"]["version"] == 3
+        )
         assert "Private" not in str(pair) and "source_id" not in str(pair)
         suggest = SuggestProgram(
             review_id=review_id,
@@ -208,7 +244,7 @@ async def test_proposal_only_for_an_accepted_assignment(db, outcome):
             assert saved["source"]["version"] == "3" and saved["revision"] == rev + 1
             pair = (await service_reviews.operator(desk, item))["review"]
             assert (
-                pair
+                isinstance(pair, dict)
                 and pair["current"] == 3
                 and pair["proposal"]["state"] == "accepted"
             )

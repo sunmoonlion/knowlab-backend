@@ -17,6 +17,7 @@ from app.domain.knowbots.formal_method import (
 )
 from app.domain.knowbots.managed_capabilities_generated import (
     AccessRequirement,
+    program_entry_key,
     verify_program_caller,
 )
 from app.domain.knowbots.manual_release import manifest_digest
@@ -59,9 +60,15 @@ class ToolBinding(Strict):
         verify_program_caller(
             contract.get("caller_limit"), extraction=self.program_extraction is not None
         )
-        if self.entry != contract["entrypoint"][
-            "path"
-        ] or self.contract_digest != "sha256:" + manifest_digest(contract):
+        alternatives = contract.get("alternatives", ())
+        keys = {
+            program_entry_key(launch, multiple=bool(alternatives))
+            for launch in (contract["entrypoint"], *alternatives)
+        }
+        if (
+            self.entry not in keys
+            or self.contract_digest != "sha256:" + manifest_digest(contract)
+        ):
             raise ValueError("Check the selected entry and contract")
         verify_ports(
             program_ports(contract["input_schema"], contract["output_schema"]), self
@@ -107,6 +114,7 @@ class AdoptProgram(Strict):
             operation_id=str(self.operation_id),
             review=dict(
                 trial_id=str(self.trial_id),
+                entry=self.binding.entry,
                 digest=self.digest,
                 tool_revision=self.revision,
                 binding_digest="sha256:"

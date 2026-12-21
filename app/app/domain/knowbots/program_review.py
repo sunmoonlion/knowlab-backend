@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.domain.knowbots.managed_capabilities_generated import ProgramPin
+from app.domain.knowbots.managed_capabilities_generated import ProgramSelection
 
 PROPOSAL_PATH = "element:procedure/implementation"
 
@@ -22,8 +22,8 @@ class ReviewScope(Strict):
     request_version: int
     workdraft_id: UUID
     revision: int
-    original: ProgramPin
-    candidate: ProgramPin
+    original: ProgramSelection
+    candidate: ProgramSelection
     closed_at: datetime | None = None
 
 
@@ -33,7 +33,7 @@ class ReviewChoice(Strict):
     request_version: int = Field(strict=True, ge=1)
     revision: int = Field(strict=True, ge=0)
     previous: UUID | None
-    candidate: ProgramPin | None
+    candidate: ProgramSelection | None
 
 
 class SuggestProgram(Strict):

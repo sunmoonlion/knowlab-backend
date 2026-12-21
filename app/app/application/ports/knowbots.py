@@ -1053,6 +1053,7 @@ class RuntimeTestClient(Protocol):
         source_id: uuid.UUID,
         version: int,
         digest: str,
+        entry: str,
     ) -> ProgramInterface: ...
 
     async def submit_formal_method_validation(

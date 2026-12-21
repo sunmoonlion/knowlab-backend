@@ -12,7 +12,7 @@ from app.application.services.method_drafts import MethodDraftService
 from app.domain.knowbots.formal_method import MethodDraftV2, ToolProcedure
 from app.domain.knowbots.managed_capabilities_generated import (
     ProgramInterface,
-    ProgramPin,
+    ProgramSelection,
 )
 from app.domain.knowbots.program_review import (
     PROPOSAL_PATH,
@@ -31,8 +31,8 @@ def changed():
 
 
 def pin(program: ProgramInterface):
-    return ProgramPin.model_validate(
-        program.model_dump(include=set(ProgramPin.model_fields))
+    return ProgramSelection.model_validate(
+        program.model_dump(include=set(ProgramSelection.model_fields))
     )
 
 
@@ -73,10 +73,11 @@ class Review:
             return False
         selected = scope.candidate if adopted else scope.original
         binding = self.binding()
-        return (binding.source, binding.version, binding.digest) == (
+        return (binding.source, binding.version, binding.digest, binding.entry) == (
             str(selected.source_id),
             str(selected.version),
             selected.digest,
+            selected.entry,
         )
 
     def visible_proposal(self):
@@ -176,9 +177,16 @@ class ProgramReviews:
             raise changed()
         return ctx
 
-    async def _version(self, owner: str, selected: ProgramPin) -> ProgramInterface:
+    async def _version(
+        self, owner: str, selected: ProgramSelection
+    ) -> ProgramInterface:
         row = await self.runtimes.program_interface(
-            "knowbench", owner, selected.source_id, selected.version, selected.digest
+            "knowbench",
+            owner,
+            selected.source_id,
+            selected.version,
+            selected.digest,
+            selected.entry,
         )
         if pin(row) != selected or not row.program_access:
             raise changed()
@@ -232,8 +240,9 @@ class ProgramReviews:
                 body.candidate.source_id,
                 int(ref.version),
                 ref.digest,
+                ref.entry,
             )
-            if not original.program_access:
+            if not original.program_access or original.entry != ref.entry:
                 raise changed()
             new_scope = ReviewScope(
                 id=uuid4(),
@@ -396,10 +405,17 @@ class ProgramReviews:
                 or patch.allowed_callers is not None
             ):
                 raise changed()
-            if (source.source, source.version, source.digest, contract_digest) != (
+            if (
+                source.source,
+                source.version,
+                source.digest,
+                source.entry,
+                contract_digest,
+            ) != (
                 str(scope.candidate.source_id),
                 str(scope.candidate.version),
                 scope.candidate.digest,
+                scope.candidate.entry,
                 scope.candidate.contract_digest,
             ):
                 raise changed()

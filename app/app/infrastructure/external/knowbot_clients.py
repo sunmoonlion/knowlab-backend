@@ -349,12 +349,19 @@ class RuntimeTestClients:
             ) from exc
 
     async def program_interface(
-        self, runtime: str, subject: str, source_id: UUID, version: int, digest: str
+        self,
+        runtime: str,
+        subject: str,
+        source_id: UUID,
+        version: int,
+        digest: str,
+        entry: str,
     ) -> ProgramInterface:
         status, body = await self._client(runtime).request(
             "GET",
             f"{USERS}/{quote(subject, safe='')}/formal-method-sources"
-            f"/programs/{source_id}/{version}?" + urlencode({"digest": digest}),
+            f"/programs/{source_id}/{version}?"
+            + urlencode({"digest": digest, "entry": entry}),
             accept=(404, 409),
         )
         if status in (404, 409):
@@ -363,10 +370,11 @@ class RuntimeTestClients:
             )
         try:
             program = ProgramInterface.model_validate(body)
-            if (program.source_id, program.version, program.digest) != (
+            if (program.source_id, program.version, program.digest, program.entry) != (
                 source_id,
                 version,
                 digest,
+                entry,
             ):
                 raise ValueError("Wrong program version")
             return program

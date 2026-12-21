@@ -393,13 +393,14 @@ class FormalMethodService:
         source_id: UUID,
         version: int,
         digest: str,
+        entry: str,
     ) -> dict[str, Any]:
         from app.application.services.method_drafts import MethodDraftService
 
         drafts = MethodDraftService(self.repo)
         await drafts.check_page(owner, method_id, revision, "tool")
         program = await self.runtimes.program_interface(
-            "knowbench", owner, source_id, version, digest
+            "knowbench", owner, source_id, version, digest, entry
         )
         draft = await drafts.check_page(owner, method_id, revision, "tool")
         return preview_program(program, draft)
@@ -474,6 +475,7 @@ class FormalMethodService:
                         UUID(source.source),
                         int(source.version),
                         source.digest,
+                        source.entry,
                     )
                     if (
                         program.program_access is None

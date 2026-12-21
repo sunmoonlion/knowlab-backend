@@ -23,6 +23,7 @@ from tests.test_knowbot_repository_db import ROOT, _drop, _run, _schema, _versio
 TARGET = ROOT / "alembic/versions/20261029_0019_platform_grants.py"
 BINDING = ROOT / "alembic/versions/20261217_0037_round_grant.py"
 REVIEWS = ROOT / "alembic/versions/20261221_0039_program_reviews.py"
+ENTRIES = ROOT / "alembic/versions/20261221_0040_review_entries.py"
 OWNER = "user-123"
 REQUEST, DRAFT = uuid.UUID(int=1), uuid.UUID(int=11)
 IDEA = request_body()["idea"]
@@ -125,7 +126,8 @@ async def test_platform_grants_migrate_round_trip_and_hold() -> None:
                 "revoked",
                 "pending",
             ]
-            assert (await repo.get_request(REQUEST)).incubation_mode == "platform"
+            request = await repo.get_request(REQUEST)
+            assert request and request.incubation_mode == "platform"
             with pytest.raises(ValueError):
                 await repo.update_grant(incubate.id, kind="test")
 
@@ -145,10 +147,11 @@ async def test_platform_grants_migrate_round_trip_and_hold() -> None:
                 await repo.update_grant(previous.id, status="active", expires_at=AT)
             platform = KnowbotPlatformService(repo, now=lambda: AT + timedelta(days=1))
             replacement = await platform.ask_platform_test(
-                OWNER, str(DRAFT), PlatformTestIn(agree=True, budget_limit="5")
+                OWNER, str(DRAFT), PlatformTestIn(agree=True, budget_limit=Decimal("5"))
             )
             assert replacement.id != previous.id and replacement.status == "pending"
-            assert (await repo.get_grant(previous.id)).status == "expired"
+            expired = await repo.get_grant(previous.id)
+            assert expired and expired.status == "expired"
 
         for bad in (
             # 测试授权要挂准专家，孵化授权不挂
@@ -195,7 +198,9 @@ async def test_platform_grants_migrate_round_trip_and_hold() -> None:
                         )
                 await fixture.rollback()
             await c.run_sync(
-                lambda conn: _run(conn, [REVIEWS, BINDING, TARGET], "downgrade")
+                lambda conn: _run(
+                    conn, [ENTRIES, REVIEWS, BINDING, TARGET], "downgrade"
+                )
             )
         async with engine.begin() as c:
             tables = {
@@ -209,7 +214,9 @@ async def test_platform_grants_migrate_round_trip_and_hold() -> None:
             }
             assert "knowbot_platform_grant" not in tables
         async with engine.begin() as c:
-            await c.run_sync(lambda conn: _run(conn, [TARGET, BINDING, REVIEWS]))
+            await c.run_sync(
+                lambda conn: _run(conn, [TARGET, BINDING, REVIEWS, ENTRIES])
+            )
     finally:
         await _drop(engine, schema)
 
