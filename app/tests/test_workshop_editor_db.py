@@ -2,7 +2,7 @@
 
 import json
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -27,6 +27,7 @@ from app.domain.knowbots.tool_candidate import AdoptProgram, EditProgram, Resolv
 from app.infrastructure.external.knowbot_clients import RuntimeTestClients
 from app.infrastructure.external.workshop_editor import WorkshopEditorClient
 from app.infrastructure.repositories.knowbots import SqlKnowlabRepository
+from app.infrastructure.repositories.program_references import referencing_drafts
 from tests.knowbot_fakes import OWNER
 from tests.test_knowbot_repository_db import db as db
 
@@ -389,6 +390,22 @@ async def test_one_registration_across_save_conflict(db, interrupt):
             "requirement_ids"
         ] == ["program-execute"]
         assert current["source"]["source"] == source["source"]
+        sid = UUID(source["source"])
+        args = (sid, 1, source["digest"])
+        [link] = await referencing_drafts(session, OWNER, *args, None)
+        assert (str(link.method_id), link.revision, link.title) == (
+            mid,
+            revision + 1,
+            current["draft_contract"]["title"],
+        )
+        assert not await referencing_drafts(session, "other", *args, None)
+        assert not await referencing_drafts(session, OWNER, *args, link.method_id)
+        assert not await referencing_drafts(
+            session, OWNER, sid, 2, source["digest"], None
+        )
+        assert not await referencing_drafts(
+            session, OWNER, sid, 1, "sha256:" + "f" * 64, None
+        )
         assert current["draft_contract"]["title"] == (
             "Newer" if interrupt == "edited" else "Check orders"
         )

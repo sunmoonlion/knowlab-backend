@@ -12,6 +12,9 @@ from app.interfaces.http.internal.incubation_requests import (
     router as incubation_requests_router,
 )
 from app.interfaces.http.internal.owner_grants import router as grants_router
+from app.interfaces.http.internal.program_references import (
+    router as program_references_router,
+)
 from app.interfaces.http.internal.supply_status import router as supply_status_router
 from app.interfaces.http.internal.visit_topics import router as visit_topics_router
 from app.interfaces.http.web.auth import router as web_auth_router
@@ -28,6 +31,7 @@ router.include_router(web_auth_router)
 router.include_router(admin_diagnostics_router)
 router.include_router(delivery_metrics_router)
 router.include_router(incubation_requests_router)
+router.include_router(program_references_router)
 router.include_router(supply_status_router)
 router.include_router(web_interactions_router)
 router.include_router(web_cross_app_router)
