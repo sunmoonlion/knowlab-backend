@@ -551,6 +551,15 @@ class FormalMethodService:
     @staticmethod
     def _execution_cases(result: FormalMethodExecutionResult, suite: FormalTestSuite):
         cases = {case.case_id: case for case in suite.cases}
+        if (
+            result.program_charges
+            and not any(row.program_trace for row in result.cases)
+            and not all(case.input.program_excerpt for case in suite.cases)
+        ):
+            raise BadGatewayError(
+                "Model-only usage is outside the frozen extraction suite",
+                code="formal_execution_invalid",
+            )
         passes = dict.fromkeys(cases, 0)
         for row in result.cases:
             case = cases.get(row.case_id)

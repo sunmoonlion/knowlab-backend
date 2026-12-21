@@ -335,6 +335,52 @@ async def test_host_program_requires_exact_approved_excerpt_and_one_executor_tur
 
 
 @pytest.mark.asyncio
+async def test_failed_extraction_costs_cannot_be_reassigned_or_count_as_a_pass():
+    _, runtime, service, mid, command = await prepared(carrier="registered_script")
+    await service.execute(OWNER, str(mid), command)
+    report = runtime.executions[command.run_id]
+    report["admission"]["status"] = "failed"
+    report.update(
+        status="failed",
+        cases=[
+            dict(
+                case_id=command.execution.suite.cases[0].case_id,
+                repetition=1,
+                task_id=str(uuid4()),
+                attempt_id=str(uuid4()),
+                call_id=None,
+                outcome="failed",
+                status="failed",
+                detail="No script started",
+                rejection_code=None,
+                assertions=[],
+            )
+        ],
+        spent="0.000012",
+        program_charges=dict(program="0", model="0.000012", pending=True),
+    )
+
+    async def read():
+        return await service.execution(
+            OWNER, str(mid), str(command.request_id), str(command.run_id)
+        )
+
+    assert await read() == report
+    assert not report["admission"]["receipt"]
+    for invalid in (
+        dict(program="0.000012", model="0", pending=True),
+        dict(program="0", model="0.000011999999999999999999999", pending=True),
+        dict(program=None, model=None, pending=False),
+        dict(program=None, model="0.000012", pending=True),
+        dict(program="0", model="0.000012"),
+    ):
+        report["program_charges"] = invalid
+        with pytest.raises(BadGatewayError):
+            await read()
+    assert runtime.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_script_execution_request_is_host_only():
     _, runtime, service, mid, command = await prepared(carrier="skill_script")
     await service.execute(OWNER, str(mid), command)
