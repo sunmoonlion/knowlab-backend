@@ -165,6 +165,7 @@ async def test_one_registration_across_save_conflict(db, interrupt):
     )
     commands = []
     verified_inputs = False
+    capacity = {"waiting_for_capacity": False}
     requested = "3.13"
     observed = dict(version="3.13.14", fingerprint="c" * 64)
     async with db() as session:
@@ -212,6 +213,7 @@ async def test_one_registration_across_save_conflict(db, interrupt):
                     event_id=str(uuid4()),
                     created_at="2026-12-20T10:32:00Z",
                     state="succeeded",
+                    **capacity,
                     source=pin,
                     entry=program.kind,
                     **({"entry_key": program.entry} if multiple else {}),
@@ -351,6 +353,11 @@ async def test_one_registration_across_save_conflict(db, interrupt):
                 with pytest.raises(BadGatewayError):
                     await editor.adopt(adoption)
             observed = verified
+            for invalid_flag in [{}, {"waiting_for_capacity": True}]:
+                capacity = invalid_flag
+                with pytest.raises(BadGatewayError):
+                    await editor.adopt(adoption)
+            capacity = {"waiting_for_capacity": False}
             requested = "3.13.14"
             with pytest.raises(ConcurrencyConflictError):
                 await editor.adopt(adoption)
