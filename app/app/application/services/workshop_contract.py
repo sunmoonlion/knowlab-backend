@@ -93,6 +93,10 @@ def _matches(
     if action == "review_trial":
         return result.get("trial_id") == body["trial_id"] and "basis" in result
     if action in ("approve_trial", "trials", "stop"):
+        if result.get("fee_confirmed") and (
+            result.get("amount") is None or result.get("seconds") is None
+        ):
+            return False
         expected = (
             command.get("operation") or command.get("trial_id") or body.get("trial_id")
         )

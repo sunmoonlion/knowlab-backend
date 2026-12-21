@@ -201,6 +201,7 @@ async def test_one_registration_across_save_conflict(db, interrupt):
                     if verified_inputs
                     else None,
                     amount="0",
+                    fee_confirmed=False,
                     seconds="1",
                     currency="CNY",
                     payment="simulation",

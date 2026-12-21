@@ -74,6 +74,8 @@ def test_runtime_provider_lock():
     lock = json.loads(
         (generated.parent / "managed-capabilities-v1.lock.json").read_text()
     )
+    assert lock["provider"] == "knowbench-backend"
+    assert lock["contract"] == "method-capabilities-v1"
     assert hashlib.sha256(generated.read_bytes()).hexdigest() == lock["model_sha256"]
     provider = root.parents[2] / "knowbench-app/knowbench-backend/app"
     source = provider / "app/domain/workbench/method_capabilities.py"

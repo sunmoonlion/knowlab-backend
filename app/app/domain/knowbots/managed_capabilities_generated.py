@@ -104,13 +104,18 @@ class AccessRequirement(Requirement):
         return self
 
 
-class ProgramInterface(Requirement):
-    """One private version for the authoring picker. No code or launch command."""
+class ProgramPin(Requirement):
+    """Exact center program identity shared by authoring and Skill dependencies."""
 
     source_id: UUID
     version: int = Field(strict=True, ge=1, le=2147483647)
     digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
     contract_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+
+
+class ProgramInterface(ProgramPin):
+    """One private version for the authoring picker. No code or launch command."""
+
     name: str = Field(min_length=1, max_length=200)
     purpose: str = Field(min_length=1, max_length=1000)
     entry: str = Field(min_length=1, max_length=200)
@@ -140,13 +145,17 @@ class MethodCapabilities(Requirement):
     tools: tuple[MethodToolBinding, ...] = Field(default=(), max_length=30)
     skills: tuple[SkillRequirement, ...] = Field(default=(), max_length=10)
 
+    @property
+    def operations(self) -> frozenset[tuple[str, str]]:
+        return frozenset((t.url, t.name) for t in self.tools)
+
     @model_validator(mode="after")
     def unique(self):
-        if len({(t.url, t.name) for t in self.tools}) != len(self.tools):
+        if len(self.operations) != len(self.tools):
             raise ValueError("duplicate MCP requirement")
         if len({s.name for s in self.skills}) != len(self.skills):
             raise ValueError("duplicate Skill requirement")
-        declared = {(t.url, t.name) for t in self.tools}
+        declared = self.operations
         if any(
             (t.url, t.name) not in declared
             for s in self.skills
