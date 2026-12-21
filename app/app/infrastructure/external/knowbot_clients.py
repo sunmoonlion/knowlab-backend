@@ -291,8 +291,20 @@ class RuntimeTestClients:
             if any(item.lookup and item.asset_id is not None for item in items):
                 raise ValueError("Lookup catalog contains a private installation")
             labels = []
+            recommendations = set()
             for item, raw in zip(items, body["labels"], strict=True):
-                if raw is not None and item.kind not in ("mcp", "registered_script"):
+                if item.kind == "registered_script":
+                    label = _ProgramText.model_validate(raw)
+                    if label.recommended:
+                        if (
+                            item.license_basis == "pending"
+                            or item.source in recommendations
+                        ):
+                            raise ValueError("Invalid program recommendation")
+                        recommendations.add(item.source)
+                    labels.append(label.model_dump())
+                    continue
+                if raw is not None and item.kind != "mcp":
                     raise ValueError("Unexpected display text for source")
                 labels.append(
                     _OperationText.model_validate(raw).model_dump()
@@ -718,3 +730,7 @@ class _OperationText(BaseModel):
     title: str = Field(min_length=1, max_length=100)
     purpose: str = Field(max_length=280)
     category: str = Field(max_length=80)
+
+
+class _ProgramText(_OperationText):
+    recommended: bool = Field(strict=True)

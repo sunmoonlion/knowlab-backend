@@ -89,6 +89,42 @@ def test_only_fully_configured_https_relations_count() -> None:
 
 
 @pytest.mark.asyncio
+async def test_program_recommendation_is_unique_presentation_only():
+    source = {
+        "kind": "registered_script",
+        "asset_id": None,
+        "asset_revision": None,
+        "source": "7346afa9-7309-4b5a-9617-8492db589bf0",
+        "version": "1",
+        "digest": "sha256:" + "f" * 64,
+        "entry": "run.py",
+        "license_basis": "owner",
+    }
+    label = {
+        "title": "订单核验",
+        "purpose": "核对出库记录",
+        "category": "",
+        "recommended": True,
+    }
+    data = {
+        "items": [source, {**source, "version": "2"}],
+        "labels": [label, {**label, "recommended": False}],
+    }
+    client = RuntimeTestClients(
+        KNOWBENCH,
+        oidc_client=FakeOidc(),
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=data)),
+    )
+    result = await client.formal_method_sources("knowbench", "author")
+    assert result["labels"] == data["labels"]
+    assert "recommended" not in result["items"][0]
+    for invalid in (None, label, {**label, "recommended": 0}):
+        data["labels"][1] = invalid
+        with pytest.raises(BadGatewayError):
+            await client.formal_method_sources("knowbench", "author")
+
+
+@pytest.mark.asyncio
 async def test_author_catalog_uses_method_skill_center_with_pagination():
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST" and json.loads(request.content) == {
