@@ -65,6 +65,21 @@ class WorkshopEditor:
         row = await self.repo.tool_candidate(page.id, operation=operation)
         return page, row, draft
 
+    async def originals(self, revision: int, after: UUID | None):
+        page, draft = await self.drafts.page(
+            self.owner, self.method_id, revision, "tool"
+        )
+        procedure = draft.procedure
+        if (
+            not procedure
+            or procedure.kind != "direct"
+            or procedure.implementation.kind != "registered_script"
+        ):
+            raise _changed()
+        result = await self.client.originals(after)
+        await self.drafts.check_page(self.owner, self.method_id, page.revision, "tool")
+        return result
+
     async def edit(self, edit: EditProgram):
         cmd = edit.command
         validate_request(cmd)

@@ -154,6 +154,12 @@ async def test_one_registration_across_save_conflict(db, interrupt):
             assert not session.in_transaction()
             assert request.headers["Authorization"] == "Bearer user-only"
             assert request.headers["X-Owner-Digest"] == "owner"
+            if request.method == "GET":
+                assert (
+                    request.url.path.endswith("/program-editor/originals")
+                    and not request.content
+                )
+                return httpx.Response(200, json={"items": [], "after": None})
             cmd = json.loads(request.content)
             action = cmd["action"]
             commands.append(action)
@@ -240,6 +246,8 @@ async def test_one_registration_across_save_conflict(db, interrupt):
             transport=httpx.MockTransport(serve),
         )
         editor = WorkshopEditor(methods, client, OWNER, mid)
+        with pytest.raises(ConcurrencyConflictError):
+            await editor.originals(revision, None)
 
         def edit(action, **changes):
             return EditProgram(
@@ -331,6 +339,16 @@ async def test_one_registration_across_save_conflict(db, interrupt):
                 )
             )["state"] == "bound"
         assert (await editor.adopt(adoption))["bound_revision"] == revision + 1
+        assert await editor.originals(revision + 1, None) == {
+            "items": [],
+            "after": None,
+        }
+        with pytest.raises(NotFoundError):
+            await WorkshopEditor(methods, client, "other", mid).originals(
+                revision + 1, None
+            )
+        with pytest.raises(ConcurrencyConflictError):
+            await editor.originals(revision, None)
         found = await editor.edit(
             EditProgram(
                 revision=revision + 1, lookup_operation=op, command={"action": "open"}

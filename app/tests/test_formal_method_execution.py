@@ -72,6 +72,32 @@ def execution():
     }
 
 
+def test_originals_are_per_run_and_never_part_of_the_reusable_suite():
+    from app.domain.knowbots.formal_method_execution import FormalExecutionInput
+
+    raw = execution()
+    raw["suite"]["cases"][0]["repetitions"] = 2
+    base = FormalExecutionInput.model_validate(raw).freeze()
+    assert "originals" not in base.model_dump(mode="json")
+    ref = dict(call_id=str(uuid4()), basis="a" * 64)
+    one = dict(case_id="echo", repetition=1, files=[ref])
+    two = dict(one, repetition=2, files=[dict(ref, call_id=str(uuid4()))])
+    chosen = FormalExecutionInput.model_validate(
+        dict(raw, originals=[one, two])
+    ).freeze()
+    assert chosen.suite == base.suite and chosen != base
+    for invalid in [
+        [one, one],
+        [one, dict(one, repetition=2)],
+        [dict(one, case_id="other")],
+        [dict(one, repetition=3)],
+        [dict(one, files=[dict(ref, path="unknown")])],
+        [dict(one, files=[dict(ref, basis="no-proof")])],
+    ]:
+        with pytest.raises(ValueError):
+            FormalExecutionInput.model_validate(dict(raw, originals=invalid))
+
+
 class ExecutionRepository(Repository):
     def __init__(self):
         super().__init__()
@@ -197,9 +223,9 @@ class ExecutionRuntime(Runtime):
 
 
 async def prepared(repo=None, runtime=None, *, caller="host", carrier="mcp"):
-    repo, runtime, service, mid, intake = await setup(
-        repo or ExecutionRepository(), runtime or ExecutionRuntime()
-    )
+    repo = repo or ExecutionRepository()
+    runtime = runtime or ExecutionRuntime()
+    _, _, service, mid, intake = await setup(repo, runtime)
     body = draft().model_dump(mode="json", by_alias=True)
     body["allowed_callers"] = [caller]
     body["definition"]["procedure"]["implementation"]["kind"] = carrier
@@ -533,7 +559,7 @@ async def test_only_author_can_answer_the_live_offered_business_request(monkeypa
         runtime, "decide_formal_method_execution", decide, raising=False
     )
 
-    async def reply(owner=OWNER, **override):
+    async def reply(owner=OWNER, /, **override):
         value = {
             **identity,
             "request_id": command.request_id,
@@ -708,7 +734,11 @@ async def test_execution_outbound_paths_and_schema_aliases():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("caller", ["host", "model"])
 async def test_postgres_suite_concurrent_freeze_and_new_version(db, caller):
-    runtime = ExecutionRuntime()
+    from typing import cast
+
+    from app.application.ports.knowbots import RuntimeTestClient
+
+    runtime = cast(RuntimeTestClient, ExecutionRuntime())
     async with db() as session:
         _, _, _, mid, command = await prepared(
             SqlKnowlabRepository(session), runtime, caller=caller
@@ -753,6 +783,7 @@ async def test_postgres_suite_concurrent_freeze_and_new_version(db, caller):
         old = await repo.formal_test_suite(
             OWNER, command.request_id, command.execution.suite.suite_id, 1
         )
+        assert old is not None
         assert old["cases"][0]["input"]["values"]["value"] == 3
         assert old["cases"][0].get("caller", "host") == caller
         assert ("model_prompt" in old["cases"][0]["input"]) == (caller == "model")

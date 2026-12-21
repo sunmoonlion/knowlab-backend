@@ -14,6 +14,7 @@ from app.application.errors.exceptions import (
     ServiceUnavailableError,
 )
 from app.application.services.workshop_contract import checked_reply, validate_request
+from app.domain.knowbots.formal_method_execution import ProgramFilePage
 
 
 class WorkshopEditorClient:
@@ -34,6 +35,29 @@ class WorkshopEditorClient:
         self, workdraft_id: UUID, draft_id: UUID, command: dict[str, Any]
     ) -> dict[str, Any] | None:
         validate_request(command)
+        result = await self._send(f"{workdraft_id}/{draft_id}", command)
+        return checked_reply(result, workdraft_id, draft_id, command)
+
+    async def originals(self, after: UUID | None):
+        result = await self._send("originals", after=after)
+        try:
+            page = ProgramFilePage.model_validate(result)
+            if after and (
+                (page.after and page.after <= after)
+                or any(item.call_id <= after for item in page.items)
+            ):
+                raise ValueError("Invalid page position")
+        except ValueError as exc:
+            raise BadGatewayError(code="workshop_editor_invalid") from exc
+        return page.model_dump(mode="json")
+
+    async def _send(
+        self,
+        path: str,
+        command: dict[str, Any] | None = None,
+        *,
+        after: UUID | None = None,
+    ):
         parsed = urlsplit(self._base)
         if (
             parsed.scheme != "https"
@@ -52,8 +76,10 @@ class WorkshopEditorClient:
                     transport=self._transport, timeout=15.0, follow_redirects=False
                 ) as client,
             ):
-                response = await client.post(
-                    f"{self._base}/program-editor/{workdraft_id}/{draft_id}",
+                response = await client.request(
+                    "GET" if command is None else "POST",
+                    f"{self._base}/program-editor/{path}",
+                    params={"after": str(after)} if after else None,
                     headers={
                         "Authorization": f"Bearer {token}",
                         "X-Owner-Digest": self._owner,
@@ -79,4 +105,4 @@ class WorkshopEditorClient:
             ):
                 raise AppException(code=code, status_code=response.status_code)
             raise BadGatewayError(code="workshop_editor_invalid")
-        return checked_reply(result, workdraft_id, draft_id, command)
+        return result

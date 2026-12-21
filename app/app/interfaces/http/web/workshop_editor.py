@@ -1,6 +1,7 @@
 """Tool ③ edits a candidate in place. Only the author can register or bind it."""
 
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Cookie, Depends, Response
 
@@ -61,6 +62,12 @@ async def editor(
 
 
 Editor = Annotated[WorkshopEditor, Depends(editor, scope="function")]
+
+
+@router.get("/originals")
+async def program_originals(svc: Editor, revision: int, after: UUID | None = None):
+    """List the author's one-use selections in step ④. No file content crosses apps."""
+    return await svc.originals(revision, after)
 
 
 @router.post("")

@@ -753,6 +753,15 @@ class FormalMethodService:
             )
         if result.admission.receipt:
             self._receipt(payload.admission_request(), result.admission)
+        for row in result.cases:
+            if row.task_id and {f.call_id for f in row.program_files} != {
+                ref.call_id
+                for ref in payload.execution.files_for(row.case_id, row.repetition)
+            }:
+                raise BadGatewayError(
+                    "Program files differ from the submitted assignment",
+                    code="formal_execution_invalid",
+                )
         self._execution_cases(result, payload.execution.suite)
         return result.model_dump(mode="json")
 

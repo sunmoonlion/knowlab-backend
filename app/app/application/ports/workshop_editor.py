@@ -31,6 +31,8 @@ class ToolCandidates(Protocol):
 
 
 class EditorClient(Protocol):
+    async def originals(self, after: UUID | None) -> dict[str, Any]: ...
+
     async def request(
         self, workdraft_id: UUID, draft_id: UUID, command: dict[str, Any]
     ) -> dict[str, Any] | None: ...
