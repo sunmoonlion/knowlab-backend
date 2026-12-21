@@ -127,6 +127,7 @@ async def test_one_registration_across_save_conflict(db, interrupt):
         fields=form()["fields"],
         origin=None,
         latest=None,
+        compared=None,
         saved=None,
         updated_at="2026-12-20T10:30:00Z",
     )
