@@ -1571,6 +1571,24 @@ async def shared_incubation_tools(
     )
 
 
+@web_router.get("/method-drafts/{method_id}/program-checks")
+async def program_checks(
+    principal: User,
+    methods: FormalMethods,
+    method_id: ItemId,
+    revision: Annotated[int, Query(ge=1)],
+    after: UUID | None = None,
+):
+    """Studio step ④ reviews existing program evidence without resubmitting a test."""
+    from app.application.services.program_checks import review_program_checks
+
+    return _ok(
+        await review_program_checks(
+            methods, principal.subject, method_id, revision, after
+        )
+    )
+
+
 @web_router.post("/method-units/{method_id}/validations")
 async def validate_formal_method(
     principal: User,

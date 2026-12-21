@@ -366,6 +366,22 @@ class RuntimeTestClients:
             raise
         return body
 
+    async def program_checks(
+        self, runtime, subject, request_id, method_id, workdraft_id, after
+    ):
+        query = dict(
+            owner_subject=subject,
+            request_id=str(request_id),
+            method_id=str(method_id),
+            workdraft_id=str(workdraft_id),
+        )
+        if after:
+            query["after"] = str(after)
+        _, body = await self._client(runtime).request(
+            "GET", "/formal-method-validations?" + urlencode(query)
+        )
+        return body
+
     async def formal_method_validation(
         self, runtime: str, subject: str, run_id: str
     ) -> dict[str, Any]:

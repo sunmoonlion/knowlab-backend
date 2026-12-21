@@ -756,6 +756,10 @@ class KnowlabRepository(ToolCandidates, Protocol):
         self, owner: str, request_id: uuid.UUID, suite_id: uuid.UUID, version: int
     ) -> dict[str, Any] | None: ...
 
+    async def program_trial_suites(
+        self, owner: str, request_id: uuid.UUID, runs: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, tuple[str, dict[str, Any]]]: ...
+
     async def formal_trial_binding(
         self, run_id: uuid.UUID
     ) -> tuple[str, uuid.UUID, int] | None: ...
@@ -1062,6 +1066,16 @@ class RuntimeTestClient(Protocol):
 
     async def decide_formal_method_execution(
         self, runtime: str, run_id: str, call_id: str, decision: Any
+    ) -> dict[str, Any]: ...
+
+    async def program_checks(
+        self,
+        runtime: str,
+        subject: str,
+        request_id: uuid.UUID,
+        method_id: uuid.UUID,
+        workdraft_id: uuid.UUID,
+        after: uuid.UUID | None,
     ) -> dict[str, Any]: ...
 
     async def formal_method_validation(

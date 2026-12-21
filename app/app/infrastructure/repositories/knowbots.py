@@ -2031,6 +2031,21 @@ class SqlKnowlabRepository(SqlToolCandidates):
         )
 
     # ---------- 独立作者方法：版本只插，不覆盖 ----------
+    async def program_trial_suites(self, owner, request_id, runs):
+        if not runs:
+            return {}
+        trial, suite = FormalTrialBinding, FormalTestSuite
+        rows = await self.session.execute(
+            select(trial.run_id, trial.request_digest, suite.document)
+            .join_from(trial, suite)
+            .where(
+                trial.run_id.in_(runs),
+                suite.owner_subject == owner,
+                suite.request_id == request_id,
+            )
+        )
+        return {run: (digest, document) for run, digest, document in rows}
+
     async def formal_trial_binding(self, run_id):
         row = await self.session.get(FormalTrialBinding, run_id)
         return (row.request_digest, row.suite_id, row.suite_version) if row else None
