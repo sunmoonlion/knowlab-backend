@@ -36,7 +36,7 @@ async def program_drafts(
     )
     if not author:
         raise ForbiddenError()
-    rows = await referencing_drafts(
+    inventory, rows = await referencing_drafts(
         session, author.subject, source_id, version, digest, after
     )
     return ProgramDraftLinks(
@@ -44,6 +44,7 @@ async def program_drafts(
         version=version,
         digest=digest,
         owner_digest=identity_digest(author.issuer, author.subject),
+        inventory=inventory,
         items=rows[:12],
         after=rows[11].method_id if len(rows) > 12 else None,
     )

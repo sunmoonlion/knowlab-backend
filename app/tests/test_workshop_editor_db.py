@@ -392,23 +392,61 @@ async def test_one_registration_across_save_conflict(db, interrupt):
         assert current["source"]["source"] == source["source"]
         sid = UUID(source["source"])
         args = (sid, 1, source["digest"])
-        [link] = await referencing_drafts(session, OWNER, *args, None)
+        inventory, (link,) = await referencing_drafts(session, OWNER, *args, None)
+        assert inventory.total == 1
         assert (str(link.method_id), link.revision, link.title) == (
             mid,
             revision + 1,
             current["draft_contract"]["title"],
         )
-        assert not await referencing_drafts(session, "other", *args, None)
-        assert not await referencing_drafts(session, OWNER, *args, link.method_id)
-        assert not await referencing_drafts(
-            session, OWNER, sid, 2, source["digest"], None
-        )
-        assert not await referencing_drafts(
-            session, OWNER, sid, 1, "sha256:" + "f" * 64, None
-        )
+        same, rest = await referencing_drafts(session, OWNER, *args, link.method_id)
+        assert same == inventory and not rest
+        for author, version, digest in (
+            ("other", 1, source["digest"]),
+            (OWNER, 2, source["digest"]),
+            (OWNER, 1, "sha256:" + "f" * 64),
+        ):
+            empty, links = await referencing_drafts(
+                session, author, sid, version, digest, None
+            )
+            assert empty.total == 0 and not links
         assert current["draft_contract"]["title"] == (
             "Newer" if interrupt == "edited" else "Check orders"
         )
+
+
+async def test_program_inventory_includes_revisions_beyond_first_page(db):
+    _, pin, _ = assets()
+    args = (OWNER, UUID(pin["source"]), 1, pin["digest"])
+    body = {"studio_binding": {"source": pin}}
+    contract = {
+        "method_kind": "tool",
+        "title": "Order",
+        "procedure": {"kind": "direct", "implementation": pin},
+    }
+    async with db() as session:
+        repo = SqlKnowlabRepository(session)
+        ids = sorted(uuid4() for _ in range(15))
+        drafts = []
+        for method in ids:
+            await repo.create_method(method, OWNER)
+            drafts.append(
+                await repo.create_method_workdraft(
+                    method_id=method,
+                    owner_subject=OWNER,
+                    body=body,
+                    draft_contract=contract,
+                )
+            )
+        inventory, first = await referencing_drafts(session, *args, None)
+        assert inventory.total == len(ids)
+        assert [link.method_id for link in first] == ids[:13]
+        same, tail = await referencing_drafts(session, *args, first[11].method_id)
+        assert same == inventory and [link.method_id for link in tail] == ids[12:]
+        await repo.update_workdraft(drafts[-1].id, body=body, sources={}, revision=1)
+        changed, again = await referencing_drafts(session, *args, None)
+        assert again == first and changed.total == inventory.total
+        assert changed.fingerprint != inventory.fingerprint
 
 
 async def test_transport_rejects_rebound_reply():
