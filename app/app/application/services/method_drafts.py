@@ -398,6 +398,7 @@ class MethodDraftService:
         suggestion_ref = f"handoff:{digest_hex}"
         async with self.repo.transaction():
             await self.repo.lock_method(mid)
+            current = None
             prior_owner = await self.repo.method_owner(mid)
             if prior_owner is None:
                 await self.repo.create_method(mid, owner)
@@ -410,37 +411,92 @@ class MethodDraftService:
                     return await self._view(
                         current, MethodDraftV2.model_validate(current.draft_contract)
                     )
-            initial_body = self._project_runtime_body(
-                empty_body(), draft, source=source, allowed_callers=allowed_callers
-            )
-            current = await self.repo.create_method_workdraft(
-                method_id=mid,
-                owner_subject=owner,
-                request_id=request_id,
-                body=initial_body,
-                draft_contract=draft.model_dump(mode="json", by_alias=True),
-                htn_state=body.htn_state,
-            )
-            sources = await self._record_provenance(
-                current,
+            saved = await self.start_revision(
                 owner,
+                mid,
                 draft,
+                current,
                 source=source,
                 allowed_callers=allowed_callers,
-                kind="accept",
                 suggestion_ref=suggestion_ref,
-            )
-            await self.repo.update_workdraft(
-                current.id,
-                body=initial_body,
-                sources=sources,
-                revision=1,
-                draft_contract=draft.model_dump(mode="json", by_alias=True),
+                request_id=request_id,
                 htn_state=body.htn_state,
             )
-            saved = await self.repo.get_method_workdraft(mid)
-            assert saved is not None
         return await self._view(saved, draft)
+
+    async def start_revision(
+        self,
+        owner: str,
+        mid: uuid.UUID,
+        draft: MethodDraftV2,
+        prior: WorkdraftRecord | None,
+        *,
+        source: FormalMethodSource | None,
+        allowed_callers: tuple[Literal["host", "model"], ...],
+        suggestion_ref: str,
+        request_id: uuid.UUID | None = None,
+        htn_state: dict[str, Any] | None = None,
+    ) -> WorkdraftRecord:
+        """Under the method lock, keep old requests and their approvals retired."""
+        if prior and (prior.owner_subject != owner or not prior.retired_studio_draft):
+            raise ConcurrencyConflictError(
+                "An edit is in progress", code="workdraft_revision"
+            )
+        # A deleted unanchored draft still occupies the unique method slot.
+        slot = None
+        if prior and request_id is None:
+            slot = await self.repo.get_method_workdraft(
+                mid, for_update=True, unanchored=True
+            )
+            if slot and (slot.owner_subject != owner or not slot.retired_studio_draft):
+                raise ConcurrencyConflictError(
+                    "An edit is in progress", code="workdraft_revision"
+                )
+        revision = max(prior.revision if prior else 0, slot.revision if slot else 0) + 1
+        initial = self._project_runtime_body(
+            empty_body(), draft, source=source, allowed_callers=allowed_callers
+        )
+        contract = draft.model_dump(mode="json", by_alias=True)
+        row = slot or await self.repo.create_method_workdraft(
+            method_id=mid,
+            owner_subject=owner,
+            request_id=request_id,
+            body=initial,
+            draft_contract=contract,
+            htn_state=htn_state,
+        )
+        sources = await self._record_provenance(
+            row,
+            owner,
+            draft,
+            source=source,
+            allowed_callers=allowed_callers,
+            kind="accept",
+            suggestion_ref=suggestion_ref,
+        )
+        if slot:
+            await self.repo.restore_method_workdraft(
+                row.id,
+                body=initial,
+                sources=sources,
+                revision=revision,
+                draft_contract=contract,
+            )
+        else:
+            await self.repo.update_workdraft(
+                row.id,
+                body=initial,
+                sources=sources,
+                revision=revision,
+                draft_contract=contract,
+                htn_state=htn_state,
+            )
+        saved = await self.repo.get_method_workdraft(mid)
+        if saved is None or saved.id != row.id or saved.revision != revision:
+            raise ConcurrencyConflictError(
+                "Method draft changed", code="workdraft_revision"
+            )
+        return saved
 
     async def patch(
         self, owner: str, method_id: str, body: PatchMethodDraftIn

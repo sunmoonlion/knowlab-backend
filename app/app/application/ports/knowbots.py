@@ -810,7 +810,11 @@ class KnowlabRepository(ToolCandidates, Protocol):
     ) -> WorkdraftRecord | None: ...
 
     async def get_method_workdraft(
-        self, method_id: uuid.UUID, *, for_update: bool = False
+        self,
+        method_id: uuid.UUID,
+        *,
+        for_update: bool = False,
+        unanchored: bool = False,
     ) -> WorkdraftRecord | None: ...
 
     async def list_method_workdrafts(

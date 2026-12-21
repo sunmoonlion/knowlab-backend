@@ -394,21 +394,11 @@ class KnowbotCreationService:
                     contract = body.draft_contract
                     provenance = source.provenance if source else {}
                     if source:
-                        contract = provenance.get("studio_draft")
-                        if contract is None:
-                            raise BadRequestError(
-                                "This version has no studio draft",
-                                code="method_draft_not_found",
-                            )
-                        try:
-                            restored = MethodDraftV2.model_validate(contract)
-                            if restored.to_definition().digest() != source.digest:
-                                raise ValueError("Mismatched studio snapshot")
-                        except ValueError as exc:
-                            raise BadRequestError(
-                                "Invalid frozen studio snapshot",
-                                code="method_integrity",
-                            ) from exc
+                        from app.application.services.studio_copies import (
+                            studio_snapshot,
+                        )
+
+                        contract = studio_snapshot(source)
                     seed = HandoffSeedIn(
                         title=title,
                         goal=body.gap,

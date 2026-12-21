@@ -1788,14 +1788,24 @@ class SqlKnowlabRepository(SqlToolCandidates):
         return record
 
     async def get_method_workdraft(
-        self, method_id: uuid.UUID, *, for_update: bool = False
+        self,
+        method_id: uuid.UUID,
+        *,
+        for_update: bool = False,
+        unanchored: bool = False,
     ) -> WorkdraftRecord | None:
         query = (
             select(KnowbotWorkdraft)
             .where(KnowbotWorkdraft.method_id == method_id)
-            .order_by(KnowbotWorkdraft.updated_at.desc(), KnowbotWorkdraft.id)
+            .order_by(
+                KnowbotWorkdraft.draft_contract.is_not(None).desc(),
+                KnowbotWorkdraft.updated_at.desc(),
+                KnowbotWorkdraft.id,
+            )
             .limit(1)
         )
+        if unanchored:
+            query = query.where(KnowbotWorkdraft.request_id.is_(None))
         if for_update:
             query = query.with_for_update()
         row = (

@@ -146,6 +146,33 @@ if TYPE_CHECKING:
     from app.domain.knowbots.formal_method import MethodDraftV2
 
 
+def frozen_payload(frozen: MethodVersionRecord) -> FrozenFormalMethod:
+    """Use one immutable identity for runtime registration and author revision."""
+    return FrozenFormalMethod.model_validate(
+        {
+            "contract": "knowlab/frozen-formal-method/v1",
+            "reference": {
+                "method_id": str(frozen.method_id),
+                "version": frozen.version,
+                "digest": frozen.digest,
+            },
+            "owner_subject": frozen.owner_subject,
+            "draft": {
+                "definition": frozen.definition,
+                "source": frozen.provenance["source"],
+                "allowed_callers": frozen.provenance["allowed_callers"],
+                **(
+                    {"variant": frozen.provenance["variant"]}
+                    if frozen.provenance.get("variant") is not None
+                    else {}
+                ),
+            },
+            "validation": frozen.provenance["validation"],
+            "visibility": frozen.provenance["visibility"],
+        }
+    )
+
+
 class FormalMethodService:
     def __init__(
         self, repo: KnowlabRepository, runtimes: RuntimeTestClient, market=None
@@ -1353,29 +1380,7 @@ class FormalMethodService:
             frozen = await self._freeze_version(owner, method_id, version, command)
         # Freeze commits before registration. Retrying the same command sends
         # this exact stored snapshot, even if the workdraft has since changed.
-        payload = FrozenFormalMethod.model_validate(
-            {
-                "contract": "knowlab/frozen-formal-method/v1",
-                "reference": {
-                    "method_id": str(frozen.method_id),
-                    "version": frozen.version,
-                    "digest": frozen.digest,
-                },
-                "owner_subject": frozen.owner_subject,
-                "draft": {
-                    "definition": frozen.definition,
-                    "source": frozen.provenance["source"],
-                    "allowed_callers": frozen.provenance["allowed_callers"],
-                    **(
-                        {"variant": frozen.provenance["variant"]}
-                        if frozen.provenance.get("variant") is not None
-                        else {}
-                    ),
-                },
-                "validation": frozen.provenance["validation"],
-                "visibility": frozen.provenance["visibility"],
-            }
-        )
+        payload = frozen_payload(frozen)
         raw = await self.runtimes.register_formal_method(request.runtime, payload)
         try:
             registered = FormalMethodRegistrationResult.model_validate(raw)

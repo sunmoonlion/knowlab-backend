@@ -75,13 +75,13 @@ from app.application.services.method_drafts import (
     BindGapResolutionIn,
     CreateMethodDraftIn,
     CreateMethodVariantIn,
-    HandoffSeedIn,
     InjectSharedSupplyIn,
     MethodDraftService,
     RebindVariantsIn,
     SpawnGapChildIn,
     StudioEdit,
 )
+from app.application.services.studio_copies import CopyBasis, working_copy
 from app.bootstrap.knowbots import (
     formal_method_service,
     knowbot_board,
@@ -1388,15 +1388,6 @@ async def create_method_draft(
     return _ok(await drafts.create(principal.subject, body), status_code=201)
 
 
-@web_router.post("/method-drafts/from-handoff", status_code=201)
-async def create_method_draft_from_handoff(
-    principal: User, body: HandoffSeedIn, drafts: MethodDrafts
-) -> JSONResponse:
-    return _ok(
-        await drafts.create_from_handoff(principal.subject, body), status_code=201
-    )
-
-
 @web_router.get("/method-drafts/{method_id}")
 async def get_method_draft(
     principal: User, method_id: ItemId, drafts: MethodDrafts
@@ -1660,6 +1651,29 @@ async def formal_version(
     return _ok(
         method_version_view(await methods.get(principal.subject, method_id, version))
     )
+
+
+@web_router.get("/method-units/{method_id}/formal-versions/{version}/working-copy")
+async def review_working_copy(
+    principal: User,
+    methods: FormalMethods,
+    method_id: UUID,
+    version: Annotated[int, Path(ge=1, le=999999)],
+) -> JSONResponse:
+    """Studio checks the selected frozen version and any outstanding edits."""
+    return _ok(await working_copy(methods, principal.subject, method_id, version))
+
+
+@web_router.put("/method-units/{method_id}/formal-versions/{version}/working-copy")
+async def start_working_copy(
+    principal: User,
+    methods: FormalMethods,
+    method_id: UUID,
+    version: Annotated[int, Path(ge=1, le=999999)],
+    body: CopyBasis,
+) -> JSONResponse:
+    """Studio asks to start a revision only after the author's explicit choice."""
+    return _ok(await working_copy(methods, principal.subject, method_id, version, body))
 
 
 @web_router.get("/method-units/{method_id}/variants")

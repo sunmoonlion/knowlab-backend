@@ -995,10 +995,16 @@ class MemoryKnowlab:
         return None if found is None else copy.deepcopy(found)
 
     async def get_method_workdraft(
-        self, method_id: uuid.UUID, *, for_update: bool = False
+        self,
+        method_id: uuid.UUID,
+        *,
+        for_update: bool = False,
+        unanchored: bool = False,
     ) -> WorkdraftRecord | None:
-        for found in self.workdrafts.values():
-            if found.method_id == method_id:
+        for found in reversed(self.workdrafts.values()):
+            if found.method_id == method_id and (
+                not unanchored or not found.request_id
+            ):
                 return copy.deepcopy(found)
         return None
 
@@ -1110,7 +1116,8 @@ class MemoryKnowlab:
         parent_gap: dict[str, Any] | None = None,
         request_id: uuid.UUID | None = None,
     ) -> WorkdraftRecord:
-        if await self.get_method_workdraft(method_id) is not None:
+        existing = await self.get_method_workdraft(method_id)
+        if existing is not None and not existing.retired_studio_draft:
             raise ConcurrencyConflictError("exists", code="workdraft_revision")
         key = request_id or method_id
         record = WorkdraftRecord(
