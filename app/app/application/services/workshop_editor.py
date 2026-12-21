@@ -158,6 +158,7 @@ class WorkshopEditor:
             not trial
             or trial["state"] != "succeeded"
             or trial["comparison"] != "matched"
+            or not trial["received_inputs"]
         ):
             raise ConcurrencyConflictError(
                 "Review the independent trial", code="tool_trial_required"

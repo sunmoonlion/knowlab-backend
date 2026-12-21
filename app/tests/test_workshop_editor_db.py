@@ -139,6 +139,7 @@ async def test_one_registration_across_save_conflict(db, interrupt):
         program_contract=contract,
     )
     commands = []
+    verified_inputs = False
     async with db() as session:
         repo = SqlKnowlabRepository(session)
         drafts = MethodDraftService(repo)
@@ -185,6 +186,11 @@ async def test_one_registration_across_save_conflict(db, interrupt):
                     expected={"receipt": "sent"},
                     actual={"receipt": "sent"},
                     comparison="matched",
+                    received_inputs=[
+                        {"name": "arguments.json", "bytes": 14, "sha256": "1" * 64}
+                    ]
+                    if verified_inputs
+                    else None,
                     amount="0",
                     seconds="1",
                     currency="CNY",
@@ -286,7 +292,10 @@ async def test_one_registration_across_save_conflict(db, interrupt):
         )
         with pytest.raises(ValidationError):
             await editor.adopt(bad)
+        with pytest.raises(ConcurrencyConflictError):
+            await editor.adopt(adoption)
         assert "adopt" not in commands
+        verified_inputs = True
         if interrupt == "none":
             assert (await editor.adopt(adoption))["state"] == "bound"
         else:
