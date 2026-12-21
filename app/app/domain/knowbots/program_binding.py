@@ -10,7 +10,10 @@ from app.domain.knowbots.formal_method import (
     ToolProcedure,
     ValueSlot,
 )
-from app.domain.knowbots.managed_capabilities_generated import ProgramInterface
+from app.domain.knowbots.managed_capabilities_generated import (
+    ProgramInterface,
+    verify_program_caller,
+)
 
 
 def has_program(draft: MethodDraftV2) -> bool:
@@ -145,7 +148,11 @@ def editable_ports(ports):
 
 
 def verify_direct_ports(program: ProgramInterface, procedure: dict):
-    verify_ports(direct_ports(program), ToolProcedure.model_validate(procedure))
+    selected = ToolProcedure.model_validate(procedure)
+    verify_program_caller(
+        program.caller_limit, extraction=selected.program_extraction is not None
+    )
+    verify_ports(direct_ports(program), selected)
 
 
 def verify_ports(ports, selected):

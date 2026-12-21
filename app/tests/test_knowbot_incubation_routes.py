@@ -4,11 +4,12 @@ skill 当种子；管理端看不到缺口。"""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 import app.interfaces.http.middleware.auth as auth_middleware
+from app.application.ports.knowbots import KnowlabRepository, RuntimeTestClient
 from app.application.services.knowbot_board import KnowbotBoard
 from app.application.services.knowbot_incubation import KnowbotIncubationService
 from app.application.services.knowbot_proposals import KnowbotProposalService
@@ -58,8 +59,12 @@ HANDBACK: dict[str, Any] = {
 def wired(monkeypatch: pytest.MonkeyPatch):
     from tests.test_formal_method_service import Repository
 
-    repo, runtime, incubator = Repository(), FakeRuntime(), FakeIncubator()
-    own_computer(repo)
+    fake, incubator = Repository(), FakeIncubator()
+    own_computer(fake)
+    # Only this fixture bridges the partial doubles. Calls outside the
+    # incubation scenario must still fail on the absent method.
+    repo = cast(KnowlabRepository, fake)
+    runtime = cast(RuntimeTestClient, FakeRuntime())
     svc = KnowbotCreationService(repo, runtime)
     web = FakeAuthService({"member": session("web", "profile:read")})
     admin = FakeAuthService(
@@ -81,8 +86,10 @@ def wired(monkeypatch: pytest.MonkeyPatch):
     app.dependency_overrides[knowbot_routes.question_service] = lambda: (
         KnowbotQuestionService(repo, runtime)
     )
-    yield svc, repo, incubator
-    app.dependency_overrides.clear()
+    try:
+        yield svc, fake, incubator
+    finally:
+        app.dependency_overrides.clear()
 
 
 async def _mine(svc: KnowbotCreationService, owner: str = OWNER):
@@ -246,6 +253,7 @@ async def test_binding_checks_the_exact_center_version_and_only_the_edited_field
             "dependencies": [],
             "contract_digest": "sha256:" + "a" * 64,
             "name": "财报原文",
+            "caller_limit": None,
             "program_access": dict(
                 requirement_id="program-execute",
                 capability_ref="isolated-script",
@@ -330,6 +338,13 @@ async def test_binding_checks_the_exact_center_version_and_only_the_edited_field
         ).status_code == 409
         inspected.return_value = program.model_copy(update={"program_access": None})
         assert (await save()).status_code == 409
+        inspected.return_value = program.model_copy(update={"caller_limit": "codex"})
+        wrong_caller = await save()
+        assert (
+            wrong_caller.status_code == 400
+            and wrong_caller.json()["code"] == "program_interface_mismatch"
+        )
+        assert (await c.get(url)).json()["source"] is None
         inspected.return_value = program
         for change in [
             {"inputs": {"query": procedure["inputs"]["text"]}},

@@ -15,7 +15,10 @@ from app.domain.knowbots.formal_method import (
     ToolProcedure,
     ValueSlot,
 )
-from app.domain.knowbots.managed_capabilities_generated import AccessRequirement
+from app.domain.knowbots.managed_capabilities_generated import (
+    AccessRequirement,
+    verify_program_caller,
+)
 from app.domain.knowbots.manual_release import manifest_digest
 from app.domain.knowbots.program_binding import (
     editable_ports,
@@ -53,6 +56,9 @@ class ToolBinding(Strict):
         return self
 
     def check(self, contract):
+        verify_program_caller(
+            contract.get("caller_limit"), extraction=self.program_extraction is not None
+        )
         if self.entry != contract["entrypoint"][
             "path"
         ] or self.contract_digest != "sha256:" + manifest_digest(contract):

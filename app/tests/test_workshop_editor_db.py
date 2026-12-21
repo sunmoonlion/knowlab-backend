@@ -63,6 +63,7 @@ def assets():
     )
     program = ProgramInterface.model_validate(
         dict(
+            caller_limit=None,
             program_access=dict(
                 requirement_id="program-execute",
                 capability_ref="isolated-script",
