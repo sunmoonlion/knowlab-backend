@@ -510,3 +510,38 @@ async def test_transport_rejects_rebound_reply():
     )
     with pytest.raises(BadGatewayError):
         await client.request(uuid4(), uuid4(), {"action": "open"})
+
+
+@pytest.mark.parametrize(
+    "action,code",
+    [
+        ("approve_trial", "busy_before_acceptance"),
+        ("approve_trial", "rate_limited"),
+        ("save", "busy_before_acceptance"),
+        ("adopt", "busy_before_acceptance"),
+    ],
+)
+async def test_workshop_only_forwards_a_proven_pre_admission_trial_refusal(
+    action, code
+):
+    from app.application.errors.exceptions import AppException
+
+    calls = []
+
+    def handle(request):
+        calls.append(request.method)
+        return httpx.Response(429, json={"code": code})
+
+    client = WorkshopEditorClient(
+        BASE,
+        AsyncMock(return_value="test"),
+        "actor",
+        transport=httpx.MockTransport(handle),
+    )
+    with pytest.raises(AppException) as caught:
+        await client._send("isolated", {"action": action})
+    if action == "approve_trial" and code == "busy_before_acceptance":
+        assert (caught.value.status_code, caught.value.code) == (429, code)
+    else:
+        assert isinstance(caught.value, BadGatewayError)
+    assert calls == ["POST"]

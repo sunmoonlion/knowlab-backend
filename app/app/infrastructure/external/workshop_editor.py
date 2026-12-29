@@ -96,6 +96,15 @@ class WorkshopEditorClient:
             raise BadGatewayError(code="workshop_editor_invalid") from exc
         if response.status_code != 200:
             code = result.get("code") if isinstance(result, dict) else None
+            # A local draft may already exist. Only the trial submission can
+            # claim this specific refusal, never registration or a read-back.
+            if (
+                response.status_code == 429
+                and code == "busy_before_acceptance"
+                and command
+                and command.get("action") == "approve_trial"
+            ):
+                raise AppException(code=code, status_code=429)
             if (
                 response.status_code in (400, 401, 403, 404, 409, 422)
                 and isinstance(code, str)
