@@ -423,7 +423,7 @@ def test_projection_lens_collect_pack_artifact_guard_and_v0_evaluators():
     out_s0_clean = {
         "result": {"assets": 100.0, "liabilities_and_equity": 100.0, "abs_diff": 0.0}
     }
-    assert not evaluate_artifact_guard(guard, {"s0": out_s0_clean})
+    assert evaluate_artifact_guard(guard, {"s0": out_s0_clean}).state == "unmet"
     bound_s2 = bind_step_inputs(
         defn.procedure.steps[2], {}, {"s0": out_s0_clean}, skipped_steps={"s1"}
     )
@@ -440,7 +440,7 @@ def test_projection_lens_collect_pack_artifact_guard_and_v0_evaluators():
     out_s0_diff = {
         "result": {"assets": 105.0, "liabilities_and_equity": 100.0, "abs_diff": 5.0}
     }
-    assert evaluate_artifact_guard(guard, {"s0": out_s0_diff})
+    assert evaluate_artifact_guard(guard, {"s0": out_s0_diff}).state == "met"
     bound_s1 = bind_step_inputs(defn.procedure.steps[1], {}, {"s0": out_s0_diff})
     assert bound_s1 == {"value": {"gap_amount": 5.0}}
     v0_fail = evaluate_v0_checks(defn, {}, {"result": out_s0_diff["result"]})
