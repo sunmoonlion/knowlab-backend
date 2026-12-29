@@ -1591,6 +1591,20 @@ async def tool_resources(
     return _ok(await methods.tool_resources(principal.subject, method_id, revision))
 
 
+@web_router.get("/method-drafts/{method_id}/resources/operations/{reference}")
+async def tool_operation(
+    principal: User,
+    methods: FormalMethods,
+    method_id: ItemId,
+    reference: Annotated[str, Path(pattern=r"^sha256:[a-f0-9]{64}$")],
+    revision: Annotated[int, Query(ge=0)],
+) -> JSONResponse:
+    """Tool editor previews one reviewed interface without running discovery."""
+    return _ok(
+        await methods.tool_operation(principal.subject, method_id, revision, reference)
+    )
+
+
 @web_router.get("/method-drafts/{method_id}/resources/programs/{source_id}/{version}")
 async def tool_program(
     principal: User,

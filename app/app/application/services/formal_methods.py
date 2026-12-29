@@ -34,6 +34,7 @@ from app.domain.knowbots.formal_method import (
     MethodRef,
     MethodVariantBinding,
     Orchestration,
+    ToolProcedure,
     build_public_intake_mode,
     extract_public_contract,
 )
@@ -75,9 +76,12 @@ from app.domain.knowbots.formal_method_plan import (
     select_plan,
 )
 from app.domain.knowbots.program_binding import (
+    editable_ports,
     has_program,
     managed_program_access,
+    operation_ports,
     verify_direct_ports,
+    verify_ports,
 )
 from app.domain.knowbots.program_binding import preview as preview_program
 from app.domain.knowbots.workdraft import (
@@ -372,7 +376,36 @@ class FormalMethodService:
         self, owner: str, method_id: str, revision: int
     ) -> dict[str, Any]:
         catalog, _ = await self._reviewed_resources(owner, method_id, revision)
-        return catalog
+        return {
+            **catalog,
+            "operations": {
+                str(i): src.fingerprint()
+                for i, item in enumerate(catalog["items"])
+                if (src := FormalMethodSource.model_validate(item)).kind == "mcp"
+                and src.license_basis != "pending"
+            },
+        }
+
+    async def tool_operation(
+        self, owner: str, method_id: str, revision: int, reference: str
+    ):
+        from app.application.services.method_drafts import MethodDraftService
+
+        drafts = MethodDraftService(self.repo)
+        await drafts.check_page(owner, method_id, revision, "tool")
+        operation = await self.runtimes.operation_interface(
+            "knowbench", owner, reference
+        )
+        prior = await drafts.check_page(owner, method_id, revision, "tool")
+        try:
+            suggested = editable_ports(operation_ports(operation, prior))
+        except ValueError:
+            suggested = None
+        return {
+            "source": operation.source.model_dump(mode="json"),
+            "callers": list(operation.callers),
+            "suggested": suggested,
+        }
 
     async def _reviewed_resources(
         self, owner: str, method_id: str, revision: int
@@ -468,6 +501,31 @@ class FormalMethodService:
                 source = self._resource_version(
                     procedure.get("implementation"), body.installation, catalog
                 )
+                if source.kind == "mcp":
+                    if (
+                        not body.operation_reference
+                        or body.operation_reference != source.fingerprint()
+                    ):
+                        raise ConcurrencyConflictError(
+                            "Review this operation", code="method_resource_changed"
+                        )
+                    operation = await self.runtimes.operation_interface(
+                        "knowbench", owner, body.operation_reference
+                    )
+                    if operation.source != source or not operation.callers:
+                        raise ConcurrencyConflictError(
+                            "Review this operation", code="method_resource_changed"
+                        )
+                    try:
+                        verify_ports(
+                            operation_ports(operation, prior),
+                            ToolProcedure.model_validate(procedure),
+                        )
+                    except ValueError as exc:
+                        raise BadRequestError(
+                            "Check the operation inputs and results",
+                            code="method_resource_changed",
+                        ) from exc
                 if source.kind == "registered_script":
                     program = await self.runtimes.program_interface(
                         "knowbench",
@@ -515,6 +573,10 @@ class FormalMethodService:
             raise BadRequestError(
                 "Unexpected program contract", code="formal_method_invalid"
             )
+        if body.operation_reference is not None and (
+            source is None or source.kind != "mcp"
+        ):
+            raise BadRequestError("Unexpected operation", code="formal_method_invalid")
         if source is None and body.installation is not None:
             raise BadRequestError(
                 "Unexpected installation", code="formal_method_invalid"
@@ -539,7 +601,7 @@ class FormalMethodService:
         for row in catalog["items"]:
             candidate = FormalMethodSource.model_validate(row)
             if (
-                candidate.kind == "registered_instruction"
+                candidate.kind in ("registered_instruction", "skill_script")
                 or candidate.license_basis == "pending"
             ):
                 continue

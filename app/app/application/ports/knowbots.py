@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from app.application.ports.workshop_editor import ToolCandidates
+from app.domain.knowbots.formal_method_admission import OperationInterface
 from app.domain.knowbots.incubation import IncubationRequestV1, IncubationResultV1
 from app.domain.knowbots.managed_capabilities_generated import (
     ProgramInterface,
@@ -1045,6 +1046,10 @@ class RuntimeTestClient(Protocol):
     async def program_samples(
         self, runtime: str, subject: str, query: SampleQuery
     ) -> SampleComparison: ...
+
+    async def operation_interface(
+        self, runtime: str, subject: str, reference: str
+    ) -> OperationInterface: ...
 
     async def program_interface(
         self,

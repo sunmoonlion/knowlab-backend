@@ -730,3 +730,48 @@ async def test_native_permission_uses_separate_author_route_and_checks_identity(
     with pytest.raises(BadGatewayError):
         await clients.permission("knowbench", run, iid, owner)
     assert calls == ["GET", "POST", "GET", "GET"]
+
+
+@pytest.mark.asyncio
+async def test_selected_operation_requires_the_same_source_and_installation():
+    from app.domain.knowbots.formal_method_admission import FormalMethodSource
+
+    selected = dict(
+        asset_id="7346afa9-7309-4b5a-9617-8492db589bf0",
+        asset_revision=3,
+        kind="mcp",
+        license_basis="reviewed",
+        source="https://sample.example.test/mcp",
+        entry="inspect",
+        version="2",
+        digest="sha256:" + "7" * 64,
+    )
+    response = dict(
+        source=selected,
+        input_schema={"type": "object"},
+        output_schema=None,
+        callers=["host"],
+    )
+    ref = FormalMethodSource.model_validate(selected).fingerprint()
+
+    def handler(request):
+        assert request.method == "GET"
+        assert request.url.path.endswith(
+            "/users/author/formal-method-sources/operations/" + ref
+        )
+        return httpx.Response(200, json=response)
+
+    client = RuntimeTestClients(
+        KNOWBENCH, oidc_client=FakeOidc(), transport=httpx.MockTransport(handler)
+    )
+    value = await client.operation_interface("knowbench", "author", ref)
+    assert value.callers == ("host",) and value.output_schema is None
+    for change in (
+        dict(asset_revision=4),
+        dict(entry="check"),
+        dict(license_basis="pending"),
+        dict(version="3"),
+    ):
+        response["source"] = {**selected, **change}
+        with pytest.raises(BadGatewayError):
+            await client.operation_interface("knowbench", "author", ref)

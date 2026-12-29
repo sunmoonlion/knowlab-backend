@@ -668,8 +668,32 @@ async def test_lookup_rechecks_the_selected_target_without_an_author_account(
             change = {"version": "1.2.4"}
     identity[field] = browser
     row = dict(**identity, asset_id=None, asset_revision=None, license_basis="reviewed")
+    from app.domain.knowbots.formal_method_admission import OperationInterface
+
     lookup = AsyncMock(return_value={"items": [row]})
     monkeypatch.setattr(svc.runtimes, "formal_method_sources", lookup, raising=False)
+    operation = OperationInterface.model_validate(
+        dict(
+            source=row,
+            input_schema={
+                "type": "object",
+                "properties": {"order": {"type": "string"}},
+                "required": ["order"],
+            },
+            output_schema={
+                "type": "object",
+                "properties": {
+                    "order": {"type": "string"},
+                    "received": {"type": "string"},
+                },
+                "required": ["order", "received"],
+            },
+            callers=["host"],
+        )
+    )
+    ref = operation.source.fingerprint()
+    describe = AsyncMock(return_value=operation)
+    monkeypatch.setattr(svc.runtimes, "operation_interface", describe, raising=False)
     doc, _ = _standardize_script_doc()
     procedure = dict(
         doc["procedure"], implementation=dict(**identity, requirement_ids=[])
@@ -686,12 +710,24 @@ async def test_lookup_rechecks_the_selected_target_without_an_author_account(
         ).json()
         url = f"{base}/{original['method_id']}"
 
+        preview_url = (
+            f"{url}/resources/operations/{ref}?revision={original['revision']}"
+        )
+        preview = (await c.get(preview_url)).json()
+        assert preview["source"] == row
+        describe.assert_awaited_once_with("knowbench", OWNER, ref)
+        assert preview["suggested"]["outputs"]["received"]["description"] == "Date"
+        describe.return_value = operation.model_copy(update={"output_schema": None})
+        assert (await c.get(preview_url)).json()["suggested"] is None
+        describe.return_value = operation
+
         async def save(impl, **kwargs):
             return await c.patch(
                 url,
                 headers=WEB,
                 json={
                     "elements": {"procedure": dict(procedure, implementation=impl)},
+                    "operation_reference": ref,
                     "revision": original["revision"],
                     "confirm_paths": ["element:procedure"],
                     **kwargs,
@@ -714,8 +750,15 @@ async def test_lookup_rechecks_the_selected_target_without_an_author_account(
         lookup.return_value = {"items": [dict(row, license_basis="pending")]}
         assert (await save(current)).status_code == 409
         lookup.return_value = {"items": [row]}
+        assert (await save(current, operation_reference=None)).status_code == 409
+        assert (
+            await save(current, operation_reference="sha256:" + "a" * 64)
+        ).status_code == 409
+        assert (await save(current)).status_code == 400
+        procedure.update(preview["suggested"])
         saved = await save(current)
         assert saved.status_code == 200, saved.text
+        assert (await c.get(preview_url)).status_code == 409
         assert saved.json()["source"] == row
         assert saved.json()["revision"] == original["revision"] + 1
         assert (await c.get(url, headers=WEB)).json()["source"] == row

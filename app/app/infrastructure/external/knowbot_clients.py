@@ -25,7 +25,10 @@ from app.application.errors.exceptions import (
     ConcurrencyConflictError,
     ServiceUnavailableError,
 )
-from app.domain.knowbots.formal_method_admission import FormalMethodSource
+from app.domain.knowbots.formal_method_admission import (
+    FormalMethodSource,
+    OperationInterface,
+)
 from app.domain.knowbots.incubation import IncubationRequestV1, IncubationResultV1
 from app.domain.knowbots.managed_capabilities_generated import (
     ProgramInterface,
@@ -340,6 +343,29 @@ class RuntimeTestClients:
         except (TypeError, ValueError) as exc:
             raise BadGatewayError(
                 "Invalid program comparison", code="formal_sources_invalid"
+            ) from exc
+
+    async def operation_interface(
+        self, runtime: str, subject: str, reference: str
+    ) -> OperationInterface:
+        status, body = await self._client(runtime).request(
+            "GET",
+            f"{USERS}/{quote(subject, safe='')}/formal-method-sources"
+            f"/operations/{quote(reference, safe=':')}",
+            accept=(404, 409),
+        )
+        if status in (404, 409):
+            raise ConcurrencyConflictError(
+                "Review the current operation", code="method_resource_changed"
+            )
+        try:
+            operation = OperationInterface.model_validate(body)
+            if operation.source.fingerprint() != reference:
+                raise ValueError("Unexpected operation")
+            return operation
+        except (ValueError, TypeError) as exc:
+            raise BadGatewayError(
+                "Invalid operation interface", code="formal_sources_invalid"
             ) from exc
 
     async def program_interface(

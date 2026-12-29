@@ -104,6 +104,9 @@ class StudioEdit(BaseModel):
     )
     confirm_paths: tuple[str, ...] = ()
     allowed_callers: tuple[Literal["host", "model"], ...] | None = None
+    operation_reference: str | None = Field(
+        default=None, pattern=r"^sha256:[a-f0-9]{64}$"
+    )
     installation: tuple[uuid.UUID, Annotated[int, Field(strict=True, ge=1)]] | None = (
         None
     )

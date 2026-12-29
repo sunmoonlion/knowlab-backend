@@ -1,6 +1,5 @@
 """Build the editable direct ports from one center version, never from its code."""
 
-import json
 import re
 from typing import Any
 
@@ -9,7 +8,9 @@ from app.domain.knowbots.formal_method import (
     MethodDraftV2,
     ToolProcedure,
     ValueSlot,
+    same_slot_schema,
 )
+from app.domain.knowbots.formal_method_admission import OperationInterface
 from app.domain.knowbots.managed_capabilities_generated import (
     ProgramInterface,
     verify_program_caller,
@@ -45,13 +46,6 @@ def managed_program_access(draft: MethodDraftV2) -> bool:
     )
 
 
-def _same_schema(left, right):
-    # bool and int compare equal in Python but are distinct JSON values.
-    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(
-        right, sort_keys=True, allow_nan=False
-    )
-
-
 def _ports(schema: dict[str, Any], current: dict[str, ValueSlot]):
     properties = schema.get("properties", {})
     required = schema.get("required", [])
@@ -83,7 +77,7 @@ def _ports(schema: dict[str, Any], current: dict[str, ValueSlot]):
         if (
             previous
             and previous.required == (name in required)
-            and _same_schema(previous.schema_, spec)
+            and same_slot_schema(previous.schema_, spec)
         ):
             ports[name] = previous
             continue
@@ -107,6 +101,37 @@ def _ports(schema: dict[str, Any], current: dict[str, ValueSlot]):
     return ports
 
 
+def operation_ports(operation: OperationInterface, draft: MethodDraftV2):
+    """Never invent a reply from an author's desired delivery."""
+    current = draft.procedure
+    previous = (
+        current
+        if isinstance(current, ToolProcedure)
+        and current.implementation.matches(operation.source)
+        else None
+    )
+    if operation.output_schema is None:
+        raise ValueError("This operation requires a separate result handling rule")
+    for schema in (operation.input_schema, operation.output_schema):
+        if schema.get("type") != "object" or not isinstance(
+            schema.get("additionalProperties", False), bool
+        ):
+            raise ValueError("Cannot project this operation onto fixed slots")
+    ports = program_ports(operation.input_schema, operation.output_schema, previous)
+    lookup = operation.source.lookup
+    if lookup and not previous:
+        for group, key, label in (
+            ("inputs", lookup.sends, lookup.input_label),
+            ("outputs", lookup.returns, lookup.result_label),
+        ):
+            if key not in ports[group]:
+                raise ValueError("The lookup does not describe these ports")
+            ports[group][key] = ports[group][key].model_copy(
+                update={"description": label}
+            )
+    return ports
+
+
 def direct_ports(program: ProgramInterface, draft: MethodDraftV2 | None = None):
     current = draft.procedure if draft else None
     previous = (
@@ -114,6 +139,7 @@ def direct_ports(program: ProgramInterface, draft: MethodDraftV2 | None = None):
         if isinstance(current, ToolProcedure)
         and current.implementation.kind == "registered_script"
         and current.implementation.source == str(program.source_id)
+        and current.implementation.entry == program.entry
         else None
     )
     return program_ports(program.input_schema, program.output_schema, previous)
@@ -160,7 +186,7 @@ def verify_ports(ports, selected):
         actual = getattr(selected, group)
         if actual.keys() != expected.keys() or any(
             slot.required != actual[key].required
-            or not _same_schema(slot.schema_, actual[key].schema_)
+            or not same_slot_schema(slot.schema_, actual[key].schema_)
             for key, slot in expected.items()
         ):
             raise ValueError("The program interface changed")

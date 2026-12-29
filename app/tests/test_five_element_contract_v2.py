@@ -669,3 +669,44 @@ def test_b03_two_independent_deliverables_identify_missing_promise_source():
     assert complete_state["missing_promise_sources"] == []
     assert complete_state["closure_checks"]["deliverables_aligned"] is True
     assert complete_state["ready_to_freeze"] is True
+
+
+@pytest.mark.parametrize("mismatch", ["domain", "shape", "required", "constraint"])
+def test_supplementary_evidence_cannot_replace_the_promised_result(mismatch):
+    doc = tool()
+    outputs = doc["procedure"]["outputs"]
+    outputs["evidence"] = slot()
+    rule = doc["how_to_validate"][0]
+    rule["outputs"].append("evidence")
+    spec = ExpectedDeliverableSpec(
+        promise_id="value",
+        summary="Return the unchanged number",
+        expected_domain_id="core.number.value",
+        expected_schema={"type": "number"},
+    )
+    primary = outputs["result"]
+    if mismatch == "domain":
+        primary["meaning"] = {"domain_id": "core.number.quantity"}
+    elif mismatch == "shape":
+        primary["schema"] = {"type": "string"}
+    elif mismatch == "required":
+        primary["required"] = False
+    else:
+        spec = spec.model_copy(
+            update={"expected_schema": {"type": "number", "const": 0}}
+        )
+        primary["schema"] = {"type": "number", "const": False}
+    draft = MethodDraftV2.model_validate(
+        {
+            "title": "Check values",
+            "purpose": "Compare the amount",
+            "applies_when": ["A value is provided"],
+            "method_kind": "tool",
+            "procedure": doc["procedure"],
+            "validation_rules": [rule],
+            "expected_deliverables": [spec],
+        }
+    )
+    assert project_contract_state(draft)["missing_promise_sources"] == ["value"]
+    with pytest.raises(ValueError, match="primary output"):
+        draft.to_definition()
