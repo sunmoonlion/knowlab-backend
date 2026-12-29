@@ -1,0 +1,209 @@
+"""A bounded, author-scoped snapshot. Search evidence is not execution authority."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import Literal, Self
+
+from pydantic import Field, model_validator
+
+from app.domain.method_contract.model import (
+    Call,
+    Closed,
+    Definition,
+    Key,
+    Method,
+    Port,
+    Term,
+    Version,
+    Vocabulary,
+    distinct,
+)
+from app.domain.method_contract.quality import Semantics
+from app.domain.method_contract.review import Rejected
+
+from .draft import Draft
+
+
+class Boundary(Closed, frozen=True):
+    requirement: Port
+    reason: Literal["missing", "restricted", "incomplete", "unavailable"]
+    evidence: Key
+
+
+class Catalog(Closed, frozen=True):
+    revision: Key
+    vocabulary: Vocabulary
+    # The caller supplies signed-off versions, including transitive definitions.
+    methods: tuple[Method, ...] = Field(max_length=2048)
+    granted: tuple[Version, ...] = Field(max_length=2048)
+    # Additional dependency-only grants are tied to an exact parent call site.
+    nested: tuple[tuple[Version, Key, Version], ...] = Field(
+        default=(), max_length=4096
+    )
+    complete: bool
+    findings: tuple[Boundary, ...] = Field(default=(), max_length=1024)
+
+    @model_validator(mode="after")
+    def unambiguous(self) -> Self:
+        distinct(tuple(m.version for m in self.methods))
+        distinct(self.granted)
+        distinct(self.nested)
+        distinct(
+            tuple(
+                f.requirement.model_copy(update={"key": "subject"})
+                for f in self.findings
+            )
+        )
+        if not set(self.granted) <= {m.version for m in self.methods}:
+            raise ValueError("missing authorized method revision")
+        return self
+
+
+def same_port(a: Port, b: Port) -> bool:
+    return a.model_copy(update={"key": b.key}) == b
+
+
+@dataclass(frozen=True)
+class Option:
+    method: Method
+    output: Port
+    each: str | None
+
+
+class Index:
+    def __init__(self, draft: Draft, catalog: Catalog, *, window: int = 4096) -> None:
+        self.window = window
+        self.truncated: set[Port] = set()
+        self.draft = draft
+        self.snapshot = catalog
+        self.rules = Semantics(catalog.vocabulary, draft.purpose)
+        allowed = set(catalog.granted) - set(draft.excluded) - {draft.version}
+        self.methods = {
+            m.version: m
+            for m in catalog.methods
+            if m.version in allowed and m.purpose == draft.purpose
+        }
+        self.nested = set(catalog.nested)
+        self.dependencies = {
+            m.version: m
+            for m in catalog.methods
+            if m.purpose == draft.purpose and m.version not in draft.excluded
+        }
+        self.by_term: dict[Term, list[tuple[Method, Port]]] = defaultdict(list)
+        self.revisions: dict[tuple[str, str], set[str]] = defaultdict(set)
+        self.uncertain: set[Port] = set()
+        targets: dict[Term, set[Term]] = defaultdict(set)
+        for src, dst in self.rules.maps:
+            targets[src].add(dst)
+        for m in sorted(
+            self.methods.values(),
+            key=lambda m: (m.limits.cost, m.version.method, m.version.revision),
+        ):
+            for p in sorted(m.outputs, key=lambda p: p.key):
+                for term in p.meaning.terms:
+                    self.revisions[term.scope, term.term_id].add(term.revision)
+                tokens = {t for term in p.meaning.terms for t in (term, *targets[term])}
+                for t in tokens:
+                    self.by_term[t].append((m, p))
+        self.cache: dict[Port, tuple[Option, ...]] = {}
+        self.scans = 0
+
+    def candidates(self, goal: Port) -> tuple[Option, ...]:
+        normalized = goal.model_copy(update={"key": "slot"})
+        if normalized in self.cache:
+            return self.cache[normalized]
+        self.scans += 1
+        found: list[Option] = []
+        anchor = goal.meaning.terms[0]
+        for number, (m, p) in enumerate(self.by_term[anchor]):
+            if number >= self.window or len(found) >= self.window:
+                self.truncated.add(normalized)
+                break
+            verdict = self.rules.check(p, goal)
+            if verdict.status == "unknown":
+                self.uncertain.add(normalized)
+            if verdict.direct:
+                found.append(Option(m, p, None))
+            elif (
+                goal.batch
+                and not p.batch
+                and self.rules.check(p, goal.model_copy(update={"batch": None})).direct
+            ):
+                # Choose one real collection input and prove its bound separately.
+                for arg in m.inputs:
+                    if not arg.batch and not arg.pack_fields:
+                        if len(found) >= self.window:
+                            self.truncated.add(normalized)
+                            break
+                        found.append(Option(m, p, arg.key))
+        if self.revisions[anchor.scope, anchor.term_id] - {anchor.revision}:
+            self.uncertain.add(normalized)
+        # Prefer equally priced directly available sources. This is only an
+        # ordering hint. The search must still prove each argument separately.
+        inputs = self.draft.inputs
+
+        def pending(option: Option) -> tuple[int, bool]:
+            available = not option.each and all(
+                sum(self.rules.check(p, arg).direct for p in inputs) == 1
+                for arg in option.method.inputs
+            )
+            return option.method.limits.cost, not available
+
+        out = tuple(sorted(found, key=pending)) if len(found) > 1 else tuple(found)
+        self.cache[normalized] = out
+        return out
+
+    def unresolved(self, goal: Port) -> bool:
+        return goal.model_copy(update={"key": "slot"}) in self.uncertain
+
+    def resolve(self, parent: Version, call: Call) -> Method:
+        child = self.dependencies.get(call.method)
+        if child is None or (
+            call.method not in self.methods
+            and (
+                parent == self.draft.version
+                or (parent, call.key, call.method) not in self.nested
+            )
+        ):
+            raise Rejected(call.key, "dependency_not_granted")
+        return child
+
+    def close(self, root: Method) -> Definition:
+        """Only export referenced versions and their semantic dependencies."""
+        selected = {root.version: root}
+        pending = [(root.version, c) for c in root.calls]
+        while pending:
+            parent, call = pending.pop()
+            child = self.resolve(parent, call)
+            if call.method not in selected:
+                selected[call.method] = child
+                pending.extend((child.version, c) for c in child.calls)
+        needed: set[Term] = set()
+        for m in selected.values():
+            for p in (*m.inputs, *m.outputs):
+                for meaning in (p.meaning, *(c.meaning for c in p.columns)):
+                    needed.update(meaning.terms)
+                    needed.update(f.dimension for f in meaning.facets)
+            needed.update(a.dimension for a in m.agreements)
+        if len(selected) > 1000:
+            raise Rejected(root.version.method, "size")
+        vocabulary = self.snapshot.vocabulary
+        if not needed <= set(vocabulary.terms):
+            raise Rejected(root.version.method, "unknown_term")
+        vocab = Vocabulary(
+            revision=vocabulary.revision,
+            terms=tuple(t for t in vocabulary.terms if t in needed),
+            relations=tuple(
+                r
+                for r in vocabulary.relations
+                if r.purpose == root.purpose
+                and r.source in needed
+                and r.target in needed
+            ),
+        )
+        return Definition(
+            schema_version="sunmoon.expert.1",
+            root=root.version,
+            methods=tuple(selected.values()),
+            vocabulary=vocab,
+        )
