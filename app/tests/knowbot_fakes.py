@@ -1144,7 +1144,6 @@ class MemoryKnowlab:
         body: dict[str, Any],
         sources: dict[str, Any],
         revision: int,
-        data_formats: dict[str, Any] | None = None,
         draft_contract: dict[str, Any] | None = None,
         htn_state: dict[str, Any] | None = None,
         parent_gap: dict[str, Any] | None = None,
@@ -1159,9 +1158,6 @@ class MemoryKnowlab:
                     sources=copy.deepcopy(sources),
                     revision=revision,
                     updated_at=self._now(),
-                    data_formats=found.data_formats
-                    if data_formats is None
-                    else copy.deepcopy(data_formats),
                     draft_contract=found.draft_contract
                     if draft_contract is None
                     else copy.deepcopy(draft_contract),
@@ -1384,88 +1380,6 @@ class FakeIncubator:
         found = self._result(incubation_id, "cancelled")
         self.results[incubation_id] = found
         return found
-
-
-MATERIAL = "m-annual-2024"
-
-
-def shelf_entry(
-    material_id: str = MATERIAL, name: str = "2024 年报.pdf", **description: Any
-) -> dict[str, Any]:
-    """knowbase 知识库栏里的一份（ShelfEntryRead 的形状，只留用得上的几项）。"""
-    return {
-        "category": "upload",
-        "material": {
-            "material_id": material_id,
-            "name": name,
-            "mine": True,
-            "content_origin": "upload",
-            "license": "private",
-            "description": {
-                "subject": "600519.SH",
-                "doc_type": "annual_report",
-                "period_start": "2024-01-01",
-                "period_end": "2024-12-31",
-                "data_format": "pdf",
-                "language": "zh",
-                "status": "confirmed",
-                **description,
-            },
-            "current_version": 1,
-        },
-        "holding": {"basis": "upload", "license": "private", "version_no": None},
-        "version": {
-            "version_no": 1,
-            "sha256": "a" * 64,
-            "size_bytes": 2048,
-            "media_type": "application/pdf",
-            "created_at": "2026-10-20T00:00:00Z",
-        },
-    }
-
-
-class FakeLibrary:
-    """假的 knowbase 本人接口：知识库栏与读法。记下用的令牌，好核是作者本人的。"""
-
-    def __init__(self, entries: list[dict[str, Any]] | None = None) -> None:
-        self.entries = [shelf_entry()] if entries is None else entries
-        self.readings: dict[str, list[dict[str, Any]]] = {
-            MATERIAL: [
-                {"kind": "text", "status": "ready"},
-                {"kind": "pages", "status": "ready"},
-                {"kind": "tables", "status": "failed"},
-            ]
-        }
-        self.tokens: list[str] = []
-        self.tables: dict[str, list[dict[str, Any]]] = {}
-        self.fail = False
-
-    async def read_format(
-        self, user_token: str, material_id: str, version_no: int
-    ) -> dict[str, Any]:
-        self.tokens.append(user_token)
-        entry = next(
-            e for e in self.entries if e["material"]["material_id"] == material_id
-        )
-        return {
-            "material_id": material_id,
-            "version_no": version_no,
-            "sha256": entry["version"]["sha256"],
-            "media_type": entry["version"]["media_type"],
-            "tables": copy.deepcopy(self.tables.get(material_id, [])),
-        }
-
-    async def column(self, user_token: str) -> list[dict[str, Any]]:
-        if self.fail:
-            raise ServiceUnavailableError("down", code="knowbase_unavailable")
-        self.tokens.append(user_token)
-        return copy.deepcopy(self.entries)
-
-    async def renditions(
-        self, user_token: str, material_id: str, version_no: int
-    ) -> list[dict[str, Any]]:
-        self.tokens.append(user_token)
-        return copy.deepcopy(self.readings.get(material_id, []))
 
 
 class FakeKnowbaseDelivery:

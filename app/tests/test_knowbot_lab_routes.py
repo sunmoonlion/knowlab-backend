@@ -1,6 +1,4 @@
-"""发版前补齐 L3–L5 的接口（web端，作者本人）：知识库栏、挑数据、一键接受一步、带测试
-报告的一轮、模型 key 没填时发起前拦、名称页带平台在问什么。会话与 CSRF、不是自己的
-404 同其他接口。"""
+"""工坊停用旧知识库列表，未配置模型时在孵化前拦截。"""
 
 from __future__ import annotations
 
@@ -12,25 +10,21 @@ import pytest
 import app.interfaces.http.middleware.auth as auth_middleware
 from app.application.services.knowbot_board import KnowbotBoard
 from app.application.services.knowbot_incubation import KnowbotIncubationService
-from app.application.services.knowbot_library import KnowbotLibraryService
 from app.application.services.knowbot_proposals import KnowbotProposalService
 from app.application.services.knowbot_service import KnowbotCreationService
 from app.application.services.knowbot_workdraft import KnowbotWorkdraftService
 from app.domain.knowbots.drafts import KnowbotRequestIn
 from app.interfaces.endpoints import knowbot_routes
-from app.interfaces.http.middleware.auth import get_web_knowbase_token_provider
 from app.main import app
 from tests.knowbot_fakes import (
-    MATERIAL,
     OWNER,
     FakeIncubator,
-    FakeLibrary,
     FakeRuntime,
     own_computer,
     request_body,
 )
 from tests.test_auth_routes_security import FakeAuthService, session
-from tests.test_knowbot_workdraft_routes import ADMIN_SID, WEB, WEB_SID, client
+from tests.test_knowbot_workdraft_routes import WEB, WEB_SID, client
 
 HANDBACK: dict[str, Any] = {
     "sources": [
@@ -61,7 +55,6 @@ def wired(monkeypatch: pytest.MonkeyPatch):
     from tests.test_formal_method_service import Repository
 
     repo, runtime, incubator = Repository(), FakeRuntime(), FakeIncubator()
-    knowbase = FakeLibrary()
     own_computer(repo)
     svc = KnowbotCreationService(repo, runtime)
     web = FakeAuthService({"member": session("web", "profile:read")})
@@ -69,16 +62,9 @@ def wired(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(auth_middleware, "web_auth_service", web)
     monkeypatch.setattr(auth_middleware, "admin_auth_service", admin)
 
-    async def provide() -> str:
-        return "user-token"
-
-    app.dependency_overrides[get_web_knowbase_token_provider] = lambda: provide
     app.dependency_overrides[knowbot_routes.service] = lambda: svc
     app.dependency_overrides[knowbot_routes.workdraft_service] = lambda: (
         KnowbotWorkdraftService(repo)
-    )
-    app.dependency_overrides[knowbot_routes.library_service] = lambda: (
-        KnowbotLibraryService(repo, knowbase)
     )
     app.dependency_overrides[knowbot_routes.incubation_service] = lambda: (
         KnowbotIncubationService(repo, incubator, runtime)
@@ -87,7 +73,7 @@ def wired(monkeypatch: pytest.MonkeyPatch):
     app.dependency_overrides[knowbot_routes.proposal_service] = lambda: (
         KnowbotProposalService(repo)
     )
-    yield svc, repo, runtime, incubator, knowbase
+    yield svc, runtime, incubator
     app.dependency_overrides.clear()
 
 
@@ -98,22 +84,14 @@ async def _mine(svc: KnowbotCreationService, owner: str = OWNER):
     )
 
 
-async def test_the_knowledge_column_needs_my_session(wired) -> None:
-    _, _, _, _, knowbase = wired
+async def test_library_has_no_lab_proxy_even_for_members(wired) -> None:
     async with client() as c:
-        assert (await c.get("/api/web/v1/knowbot-library")).status_code == 401
-        c.cookies.set(ADMIN_SID, "admin")
-        assert (await c.get("/api/web/v1/knowbot-library")).status_code == 401
         c.cookies.set(WEB_SID, "member")
-        got = await c.get("/api/web/v1/knowbot-library")
-    assert got.status_code == 200
-    (one,) = got.json()["materials"]
-    assert (one["material_id"], one["name"]) == (MATERIAL, "2024 年报.pdf")
-    assert knowbase.tokens == ["user-token"]
+        assert (await c.get("/api/web/v1/knowbot-library")).status_code == 404
 
 
 async def test_no_model_key_is_said_before_starting(wired) -> None:
-    svc, _, runtime, incubator, _ = wired
+    svc, runtime, incubator = wired
     request = await _mine(svc)
     base = f"/api/web/v1/knowbot-requests/{request.id}/workdraft"
     from app.application.services.method_drafts import HandoffSeedIn, MethodDraftService

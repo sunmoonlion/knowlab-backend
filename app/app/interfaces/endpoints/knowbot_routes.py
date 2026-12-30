@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -52,7 +51,6 @@ from app.application.services.knowbot_experts import (
 from app.application.services.knowbot_incubation import (
     KnowbotIncubationService,
 )
-from app.application.services.knowbot_library import KnowbotLibraryService
 from app.application.services.knowbot_manual_release import (
     KnowbotManualReleaseService,
     release_view,
@@ -90,7 +88,6 @@ from app.bootstrap.knowbots import (
     knowbot_delivery_service,
     knowbot_expert_service,
     knowbot_incubation_service,
-    knowbot_library_service,
     knowbot_platform_service,
     knowbot_proposal_service,
     knowbot_question_service,
@@ -154,7 +151,6 @@ from app.interfaces.endpoints.knowbot_views import (
 )
 from app.interfaces.http.middleware.auth import (
     get_web_current_user,
-    get_web_knowbase_token_provider,
     require_knowlab_admin,
 )
 
@@ -238,15 +234,8 @@ def incubation_service(
     return knowbot_incubation_service(session)
 
 
-def library_service(
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> KnowbotLibraryService:
-    return knowbot_library_service(session)
-
-
 ManualReleases = Annotated[KnowbotManualReleaseService, Depends(manual_release_service)]
 Service = Annotated[KnowbotCreationService, Depends(service)]
-Library = Annotated[KnowbotLibraryService, Depends(library_service)]
 Platform = Annotated[KnowbotPlatformService, Depends(platform_service)]
 Proposals = Annotated[KnowbotProposalService, Depends(proposal_service)]
 Incubations = Annotated[KnowbotIncubationService, Depends(incubation_service)]
@@ -257,10 +246,6 @@ Experts = Annotated[KnowbotExpertService, Depends(expert_service)]
 Deliveries = Annotated[KnowbotDeliveryService, Depends(delivery_service)]
 Board = Annotated[KnowbotBoard, Depends(board_service)]
 Questions = Annotated[KnowbotQuestionService, Depends(question_service)]
-# knowbase 用户令牌：真要动 knowbase 时才换（测试集与测试里的数据，SDD 0046 第三节）
-KnowbaseToken = Annotated[
-    Callable[[], Awaitable[str]], Depends(get_web_knowbase_token_provider)
-]
 User = Annotated[Principal, Depends(get_web_current_user)]
 Admin = Annotated[Principal, Depends(require_knowlab_admin)]
 ItemId = Annotated[str, Path(max_length=64)]
@@ -319,19 +304,6 @@ class AnswerBody(BaseModel):
 
     def given(self) -> AnswerIn:
         return AnswerIn(option_id=self.option_id, text=self.text)
-
-
-# ---------- web端：知识库栏（SDD 0046 第六节） ----------
-@web_router.get("/knowbot-library")
-async def my_library(
-    _: User, library: Library, user_token: KnowbaseToken
-) -> JSONResponse:
-    """知识库栏：我在 knowbase 展示给 knowlab 的资料（凭我本人的令牌现取，knowlab
-    不存）。在 knowbase 管，这里只列。"""
-    return _ok({"materials": await library.shown(user_token)})
-
-
-# ---------- web端：工作稿（专家孵化方案第五至十一节） ----------
 
 
 # ---------- web端：AI 孵化的一轮（专家孵化方案第八、九节） ----------

@@ -870,14 +870,13 @@ class KnowlabRepository(ToolCandidates, Protocol):
         body: dict[str, Any],
         sources: dict[str, Any],
         revision: int,
-        data_formats: dict[str, Any] | None = None,
         draft_contract: dict[str, Any] | None = None,
         htn_state: dict[str, Any] | None = None,
         parent_gap: dict[str, Any] | None = None,
         request_id: uuid.UUID | None = None,
         method_id: uuid.UUID | None = None,
     ) -> None:
-        """data_formats 给了才换（挑数据时记下的格式），不给照旧。"""
+        """存工作稿时保留原有的资料格式快照。"""
         ...
 
     async def add_workdraft_entry(
@@ -1135,33 +1134,6 @@ class RuntimeTestClient(Protocol):
     async def model_key(self, runtime: str, subject: str) -> bool | None:
         """用户在运行方填了能用的模型 key 没有（SDD 0046 第三节「没填不能发起」）：
         True / False；运行方还没有这个接口回 None（说不准，不拦，跑起来照旧会停）。"""
-        ...
-
-
-class KnowbaseLibraryClient(Protocol):
-    """凭作者本人令牌读 knowbase（契约 user-data/v2，SDD 0043、0044）：知识库栏只列
-    作者展示给 knowlab 的资料，挑数据时取它们的格式（描述、读法），不取内容。
-
-    资料不在抛 NotFoundError（material_not_found），别的拒绝抛 BadGatewayError
-    （knowbase_refused），不可达抛 ServiceUnavailableError。"""
-
-    async def column(self, user_token: str) -> list[dict[str, Any]]:
-        """knowlab 栏：作者展示给 knowlab、自己还有使用权的资料（ShelfEntryRead）。"""
-        ...
-
-    async def renditions(
-        self, user_token: str, material_id: str, version_no: int
-    ) -> list[dict[str, Any]]:
-        """一份资料某一版的各种读法与就绪与否（RenditionRead）。"""
-        ...
-
-    async def read_format(
-        self, user_token: str, material_id: str, version_no: int
-    ) -> dict[str, Any] | None:
-        """某一版的 MaterialFormatRead：版本摘要与表轴，不取内容。
-
-        knowbase 读不出这一版的表轴（`format_unreadable`：编码、坏表）回 None：只是
-        这一份表轴未知，不是资料不在（账 186）。"""
         ...
 
 

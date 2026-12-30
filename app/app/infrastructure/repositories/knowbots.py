@@ -1965,7 +1965,6 @@ class SqlKnowlabRepository(SqlToolCandidates, SqlProgramReviews):
         body: dict[str, Any],
         sources: dict[str, Any],
         revision: int,
-        data_formats: dict[str, Any] | None = None,
         draft_contract: dict[str, Any] | None = None,
         htn_state: dict[str, Any] | None = None,
         parent_gap: dict[str, Any] | None = None,
@@ -1977,8 +1976,6 @@ class SqlKnowlabRepository(SqlToolCandidates, SqlProgramReviews):
             "sources": sources,
             "revision": revision,
         }
-        if data_formats is not None:
-            values["data_formats"] = data_formats
         if draft_contract is not None:
             values["draft_contract"] = draft_contract
         if htn_state is not None:

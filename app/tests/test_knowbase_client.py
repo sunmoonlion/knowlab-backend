@@ -129,35 +129,6 @@ async def test_a_missing_service_relation_is_unconfigured():
     assert caught.value.code == "knowbase_unconfigured" and seen == []
 
 
-class TradingAuth:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str | None, str]] = []
-
-    async def user_token(self, session_id: str | None, *, audience: str) -> str:
-        self.calls.append((session_id, audience))
-        return "for-knowbase"
-
-
-async def test_the_web_dependency_trades_this_sessions_token(monkeypatch):
-    from app.interfaces.http.middleware import auth as middleware
-    from core.config import Settings
-
-    trading = TradingAuth()
-    monkeypatch.setattr(middleware, "web_auth_service", trading)
-    monkeypatch.setattr(
-        middleware,
-        "get_settings",
-        lambda: Settings(_env_file=None, knowbase_user_audience="knowbase-client"),
-    )
-    token = await middleware.get_web_knowbase_token(session=None, session_id="sid")
-    assert token == "for-knowbase"
-    assert trading.calls == [("sid", "knowbase-client")]
-    monkeypatch.setattr(middleware, "get_settings", lambda: Settings(_env_file=None))
-    with pytest.raises(ServiceUnavailableError) as caught:
-        await middleware.get_web_knowbase_token(session=None, session_id="sid")
-    assert caught.value.code == "knowbase_unconfigured"
-
-
 @pytest.mark.parametrize("status", [200, 202, 307])
 async def test_only_completed_revocation_is_acknowledged(status, monkeypatch):
     from unittest.mock import AsyncMock

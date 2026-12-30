@@ -819,3 +819,52 @@ async def test_replacing_author_seed_keeps_the_selected_template(w):
         w.repo.versions[request.id, number].idea["method_template"]
         == "checked_delivery/v1"
     )
+
+
+@pytest.mark.parametrize("self_service", [True, False])
+async def test_saved_formats_keep_pick_order_without_reopening_library(
+    w: Wired, self_service: bool
+) -> None:
+    from tests.knowbot_fakes import all_clear
+
+    request = (
+        await w.request(mode="self", budget_limit=None)
+        if self_service
+        else await w.request()
+    )
+    async with w.repo.transaction():
+        draft = await w.works.locked(request, 0)
+        w.repo.workdrafts[request.id] = replace(
+            draft,
+            body={**draft.body, "data_picks": ["notes", "report"]},
+            data_formats={
+                "report": {
+                    "name": "年报.pdf",
+                    "readings": ["pages", "text"],
+                    "tables": [{"columns": ["指标", "2024"], "rows": ["收入"]}],
+                },
+                "notes": {"name": "笔记.md"},
+                "unselected": {"name": "未选资料"},
+            },
+        )
+    with pytest.raises(BadRequestError) as refused:
+        await w.works.save(
+            OWNER, str(request.id), revision=0, edits=[("data_picks", ["unselected"])]
+        )
+    assert refused.value.code == "workdraft_path_invalid"
+    if self_service:
+        await w.inc.start(OWNER, str(request.id), budget_limit="20", action="draft")
+    else:
+        await w.svc.accept(str(request.id), 1, all_clear(), "admin-1")
+        await w.inc.operator_start(str(request.id), action="draft")
+    (sent,) = w.incubator.started
+    assert [f.name for f in sent.data_formats] == ["笔记.md", "年报.pdf"]
+    assert sent.data_formats[1].readings == ("pages", "text")
+    assert sent.data_formats[1].tables[0].rows == ("收入",)
+    assert set(sent.data_formats[1].model_dump()) == {
+        "name",
+        "media_type",
+        "description",
+        "readings",
+        "tables",
+    }

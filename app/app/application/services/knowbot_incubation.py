@@ -8,8 +8,8 @@
   才发，不自动接着跑（钱是他的）。费用上限作者设（默认 20 元）；电脑与目录不给就用上次的
   （上次自助测试或上次孵化，晚的那次），没有回 409 author_has_no_computer。同一份工作稿
   同时只许一轮没结束（409 incubation_running）。交出去的：创意最新一版拼成的种子、当前
-  工作稿与每格出处、作者答过的孵化缺口（问题、提议、答复）、作者挑的数据的格式（挑的时候
-  记在工作稿上，knowbot_library）、作者勾了才带的最近一次测试报告（第 8.4 节）、费用上限
+  工作稿与每格出处、作者答过的孵化缺口（问题、提议、答复）、工作稿原有的资料格式、
+  作者勾了才带的最近一次测试报告（第 8.4 节）、费用上限
   与超时、在哪跑。作者在 knowbench 还没填模型 key 的发起前就拦（409 model_key_missing，
   SDD 0046 第三节）。
 - 取回：页面轮询时刷新一次（同自助测试），后台每分钟也刷一次没结束的（作者不开页面也
@@ -469,8 +469,7 @@ class KnowbotIncubationService:
                             }
                             for q in answered
                         ],
-                        # 作者挑的数据的格式：挑的时候凭本人令牌取下记在工作稿上
-                        # （knowbot_library.pick），只给格式不给内容
+                        # 保持工作稿的资料顺序，只交格式。
                         "data_formats": [
                             current.data_formats[pick]
                             for pick in body.data_picks

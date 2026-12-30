@@ -111,9 +111,6 @@ def wired(monkeypatch: pytest.MonkeyPatch):
     app.dependency_overrides[knowbot_routes.service] = lambda: svc
     app.dependency_overrides[knowbot_routes.expert_service] = lambda: experts
     app.dependency_overrides[knowbot_routes.delivery_service] = lambda: deliveries
-    app.dependency_overrides[knowbot_routes.get_web_knowbase_token_provider] = lambda: (
-        user_token
-    )
     app.dependency_overrides[knowbot_routes.board_service] = lambda: KnowbotBoard(
         repo, knowbase=knowbase
     )

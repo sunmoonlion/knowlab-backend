@@ -1,6 +1,5 @@
-"""迁移 20261029_0022（工作稿记下挑的数据的格式）与真仓储：已有的工作稿补成空的；挑数据
-写进 body 与 data_formats；存格子不动记下的格式；后台刷新按状态取没结束的；退回删
-这一列。一次性 schema。"""
+"""工作稿资料格式迁移 0022。旧稿补空值，保留既有选材、格式与顺序，
+编辑其他格后再读，核对后台任务筛选和降级。"""
 
 from __future__ import annotations
 
@@ -10,11 +9,9 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from app.application.services.knowbot_library import KnowbotLibraryService
 from app.application.services.knowbot_workdraft import KnowbotWorkdraftService
 from app.infrastructure.repositories.knowbots import SqlKnowlabRepository
 from app.infrastructure.storage.postgres import make_session_factory
-from tests.knowbot_fakes import MATERIAL, FakeLibrary
 from tests.test_knowbot_repository_db import ROOT, _drop, _run, _schema, _versions
 
 TARGET = ROOT / "alembic/versions/20261029_0022_workdraft_data_formats.py"
@@ -22,10 +19,6 @@ TARGET = ROOT / "alembic/versions/20261029_0022_workdraft_data_formats.py"
 LATER = [p for p in _versions() if p.stem > TARGET.stem]
 OWNER = "user-123"
 REQUEST = uuid.UUID(int=7)
-
-
-async def _token() -> str:
-    return "user-token"
 
 
 async def _all(c, sql: str) -> list:  # type: ignore[no-untyped-def]
@@ -70,21 +63,35 @@ async def test_data_formats_migrate_and_are_kept_by_the_real_repository() -> Non
             ]
         async with engine.begin() as c:
             await c.run_sync(lambda conn: _run(conn, LATER))
+        material = "original"
+        formats = {material: {"name": "年报", "readings": ["pages", "text"]}}
+        async with engine.begin() as c:
+            await c.execute(
+                text(
+                    "UPDATE knowbot_workdraft SET body=CAST(:body AS jsonb), "
+                    "data_formats=CAST(:formats AS jsonb), revision=1 "
+                    "WHERE request_id=:id"
+                ),
+                {
+                    "id": REQUEST,
+                    "body": json.dumps({"name": "", "data_picks": [material]}),
+                    "formats": json.dumps(formats),
+                },
+            )
         factory = make_session_factory(engine)
         async with factory() as session:
-            repo = SqlKnowlabRepository(session)
-            picked = await KnowbotLibraryService(repo, FakeLibrary()).pick(
-                OWNER, str(REQUEST), revision=0, picks=[MATERIAL], user_token=_token
-            )
-        assert picked.body["data_picks"] == [MATERIAL]
-        assert picked.data_formats[MATERIAL]["readings"] == ["pages", "text"]
+            picked = await SqlKnowlabRepository(session).get_workdraft(REQUEST)
+        assert picked is not None
+        assert picked.body["data_picks"] == [material]
+        assert picked.data_formats[material]["readings"] == ["pages", "text"]
         async with factory() as session:
             works = KnowbotWorkdraftService(SqlKnowlabRepository(session))
             saved = await works.save(
                 OWNER, str(REQUEST), revision=1, edits=[("name", "财务分析")]
             )
         # 存格子不动记下的格式
-        assert saved.data_formats == picked.data_formats
+        assert saved.body["data_picks"] == [material]
+        assert saved.data_formats == picked.data_formats == formats
         async with factory() as session:
             repo = SqlKnowlabRepository(session)
             assert await repo.list_incubations(statuses={"running"}) == []

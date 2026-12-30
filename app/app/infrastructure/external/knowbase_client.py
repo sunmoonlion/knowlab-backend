@@ -1,9 +1,7 @@
 """调 knowbase 的公共底子：地址、两种身份、拒绝与不可达。
 
 两种身份：
-- 用户本人：请求带换来的用户令牌（`AuthService.user_token`，audience 是 knowbase
-  在 Casdoor 里的客户端编号，配置 `KNOWBASE_USER_AUDIENCE`）；
-  knowbase 按令牌的 `azp` 认是本应用。
+- 用户本人提供目标服务所需的用户令牌，knowbase 核对来处与本人权限。
 - 服务：按跨应用约定的「目标:关系」服务身份，环境变量 `KNOWBASE_INTERNAL_URL`、
   `KNOWBASE_USER_DATA_<关系>_SERVICE_*`（关系：user-data-read、user-data-grant-test、
   user-data-directory、user-data-output），
