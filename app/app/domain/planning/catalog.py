@@ -22,6 +22,7 @@ from app.domain.method_contract.model import (
 from app.domain.method_contract.quality import Semantics
 from app.domain.method_contract.review import Rejected
 
+from .approach import Reviewed, approved
 from .draft import Draft
 
 
@@ -96,10 +97,19 @@ class Option:
 
 
 class Index:
-    def __init__(self, draft: Draft, catalog: Catalog, *, window: int = 4096) -> None:
+    def __init__(
+        self,
+        draft: Draft,
+        catalog: Catalog,
+        *,
+        window: int = 4096,
+        reviewed: Reviewed | None = None,
+    ) -> None:
         self.window = window
         self.truncated: set[Port] = set()
         self.draft = draft
+        self.approach = approved(draft, catalog.vocabulary, reviewed)
+        self.basis = reviewed.fingerprint() if reviewed else draft.fingerprint()
         self.snapshot = catalog
         self.rules = Semantics(catalog.vocabulary, draft.purpose)
         current = tuple(

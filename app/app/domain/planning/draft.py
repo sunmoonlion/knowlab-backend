@@ -29,11 +29,20 @@ class CaseRule(Closed, frozen=True):
     cases: tuple[tuple[Key, Version], ...] = Field(min_length=2, max_length=64)
 
 
+class Instruction(Closed, frozen=True):
+    """An original passage. Required passages must constrain the resulting plan."""
+
+    key: Key
+    text: Note
+    required: bool = True
+
+
 class Draft(Closed, frozen=True):
     version: Version
     author: Key
     composition: Literal["personal", "public"]
     goal: Note
+    instructions: tuple[Instruction, ...] = Field(default=(), max_length=64)
     purpose: Key
     inputs: tuple[Port, ...] = Field(default=(), max_length=64)
     # Only explicitly permitted caller responsibilities may be proposed.
@@ -48,6 +57,9 @@ class Draft(Closed, frozen=True):
 
     @model_validator(mode="after")
     def authorized(self) -> Self:
+        distinct(tuple(i.key for i in self.instructions))
+        if any(not i.text.strip() for i in self.instructions):
+            raise ValueError("blank instruction")
         keys = {p.key for p in self.outputs}
         distinct(tuple(p.key for p in (*self.inputs, *self.offers)))
         distinct(tuple(p.key for p in self.outputs))

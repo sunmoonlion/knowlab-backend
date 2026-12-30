@@ -1,7 +1,7 @@
 """Bounded, round-based AND/OR search. No model, service, or runtime calls."""
 
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from json import dumps
 from typing import Literal
 
@@ -11,6 +11,7 @@ from app.domain.method_contract.capacity import Demand
 from app.domain.method_contract.model import Closed, Digest, Key, Port, Source, Version
 from app.domain.method_contract.review import Rejected
 
+from .approach import Reviewed
 from .catalog import Catalog, Index, Option, same_port
 from .decisions import Decision, Gap, Question
 from .draft import Draft
@@ -76,7 +77,7 @@ class Search:
 
     def __post_init__(self) -> None:
         self.d = self.index.draft
-        self.revision = self.d.fingerprint()
+        self.revision = self.index.basis
         self.catalog = self.index.snapshot.fingerprint()
         self.sources = SourceChoices(
             self.revision,
@@ -93,6 +94,13 @@ class Search:
                 raise ValueError("conflicting_decision")
             self.approved[q] = answer
         self.queue = roots(self.d)
+        if self.index.approach:
+            self.queue = [
+                replace(n, point=n.goal.key)
+                if self.index.approach.constrained(n.goal.key)
+                else n
+                for n in self.queue
+            ]
 
     def log(self, n: Need, event: str, method: Version | None = None) -> None:
         self.trace.append(
@@ -255,7 +263,8 @@ class Search:
                 self.block(n, "needs_method", answer.receipt)
                 return
             if (
-                not n.goal.pack_fields
+                n.point is not None
+                or not n.goal.pack_fields
                 or n.column
                 or {p.key for p in idea.parts} != {c.key for c in n.goal.columns}
             ):
@@ -284,11 +293,12 @@ class Search:
         ).hexdigest()
 
     def arguments(
-        self, n: Need, choice: Option
+        self, n: Need, choice: Option, links: dict[str, str]
     ) -> tuple[list[tuple[Port, Source]], list[Need]] | None:
         m = choice.method
         args: list[tuple[Port, Source]] = []
         children: list[Need] = []
+        plan = self.index.approach
         for i, arg in enumerate(m.inputs):
             need = (
                 arg.model_copy(update={"batch": n.goal.batch})
@@ -296,7 +306,12 @@ class Search:
                 else arg
             )
             self.sources.inspect(n, len(self.d.inputs))
-            matches = self.index.external(need)
+            point = links.get(arg.key)
+            if point and plan:
+                target = plan.required(point)
+                assert target is not None
+                need = target.model_copy(update={"key": arg.key})
+            matches = () if point else self.index.external(need)
             if matches:
                 source = self.sources.choose(
                     n, choice, need, "input", tuple(Supply.caller(p) for p in matches)
@@ -311,6 +326,7 @@ class Search:
                     need,
                     n.position,
                     n.guard,
+                    point=point,
                     ancestry=(*n.ancestry, m.version),
                 )
             )
@@ -345,7 +361,14 @@ class Search:
                 self.log(n, "out_of_scope", m.version)
                 reason = "restricted"
                 continue
-            prepared = self.arguments(n, choice)
+            plan = self.index.approach
+            links = (
+                plan.inputs(n.point, m, choice.each, n.goal) if plan and n.point else {}
+            )
+            if links is None:
+                self.log(n, "approach_conflict", m.version)
+                continue
+            prepared = self.arguments(n, choice, links)
             if prepared is None:
                 reason = "ambiguous_input"
                 continue
@@ -357,7 +380,13 @@ class Search:
         # Offers must be author-approved responsibilities, never inferred samples.
         self.sources.inspect(n, len(self.d.offers))
         offers = [p for p in self.d.offers if self.index.rules.check(p, n.goal).direct]
-        if n.parent and not n.column and offers and self.index.snapshot.complete:
+        if (
+            n.parent
+            and not n.point
+            and not n.column
+            and offers
+            and self.index.snapshot.complete
+        ):
             parent = self.picks[n.parent]
             source = self.sources.choose(
                 parent.need,
@@ -477,10 +506,14 @@ def solve(
     *,
     budget: Budget | None = None,
     decisions: tuple[Decision, ...] = (),
+    reviewed: Reviewed | None = None,
     source_decisions: tuple[SourceDecision, ...] = (),
 ) -> Result:
     """Replay pinned inputs deterministically. No side effects or external retries."""
     bounds = budget or Budget()
     return Search(
-        Index(draft, catalog, window=bounds.window), bounds, decisions, source_decisions
+        Index(draft, catalog, window=bounds.window, reviewed=reviewed),
+        bounds,
+        decisions,
+        source_decisions,
     ).run()

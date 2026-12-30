@@ -32,6 +32,7 @@ class Need:
     guard: Guard | None = None
     forced: Version | None = None
     column: str | None = None
+    point: str | None = None
     ancestry: tuple[Version, ...] = ()
 
 
@@ -254,7 +255,7 @@ def check_draft(index: Index, definition: Definition) -> Demand:
         needed = {r for call in root.calls for r in index.methods[call.method].rights}
         if set(root.rights) != needed:
             raise Rejected("draft", "excess_right")
-    demand = review(definition)
+    demand = review(definition, audit=index.approach.audit if index.approach else None)
     capacity = index.snapshot.capacity
     if capacity.currency != d.limits.currency:
         raise Rejected("draft", "currency")

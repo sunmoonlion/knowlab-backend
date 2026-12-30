@@ -56,7 +56,7 @@ def reusable(
     if not eligible:
         return out
     for n in waiting:
-        if not n.parent or n.column:
+        if not n.parent or n.column or n.point:
             continue
         sources: dict[tuple[object, ...], tuple[Pick, Port]] = {}
         for p in eligible:
