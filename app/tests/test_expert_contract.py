@@ -220,3 +220,28 @@ def test_per_object_limits_and_orphans():
         )
     with pytest.raises(Rejected, match="unused_version"):
         review(package(root, child, f, g, h, tool("ignored", a)))
+
+
+def test_member_and_joint_acceptance_are_properties_of_the_declared_output():
+    from app.domain.method_contract.model import MemberRule, Method
+
+    p = port("numbers", "count")
+    m = tool("counter", p)
+    criterion = m.checks[0]
+    rule = MemberRule(rule=version("object"), early=True, minimum_accepted=1)
+    each = criterion.model_copy(update={"members": rule})
+    with pytest.raises(ValueError, match="requires a collection"):
+        Method.model_validate({**m.model_dump(), "checks": (each,)})
+    batch = Batch(identity="line", minimum=2, maximum=3)
+    with pytest.raises(ValueError, match="cannot weaken"):
+        Method.model_validate(
+            {
+                **m.model_dump(),
+                "checks": (each,),
+                "outputs": (p.model_copy(update={"batch": batch}),),
+            }
+        )
+    for dep, msg in (("numbers", "circular"), ("missing", "unknown joint")):
+        check = criterion.model_copy(update={"requires": (dep,)})
+        with pytest.raises(ValueError, match=msg):
+            Method.model_validate({**m.model_dump(), "checks": (check,)})
