@@ -7,6 +7,7 @@ from app.domain.method_contract.model import Port
 
 from .catalog import Index, Option
 from .graph import Need, Pick
+from .sources import SourceChoices, Supply
 
 
 def grounded(picks: dict[str, Pick]) -> set[str]:
@@ -33,15 +34,18 @@ def grounded(picks: dict[str, Pick]) -> set[str]:
 
 
 def reusable(
-    index: Index, picks: dict[str, Pick], waiting: Iterable[Need]
-) -> dict[str, Pick]:
+    index: Index,
+    picks: dict[str, Pick],
+    waiting: Iterable[Need],
+    choices: SourceChoices,
+) -> dict[str, Pick | None]:
     """Reuse already grounded calls with stable caller inputs only.
 
     Retain the independent choice at each use. If the initial use is dropped,
     the remaining consumer can still derive the standalone call. Nested results
     are shared at materialization only when all dependencies prove identical.
     """
-    out: dict[str, Pick] = {}
+    out: dict[str, Pick | None] = {}
     eligible = [
         p
         for p in picks.values()
@@ -54,15 +58,32 @@ def reusable(
     for n in waiting:
         if not n.parent or n.column:
             continue
-        sources: list[tuple[Pick, Port]] = []
+        sources: dict[tuple[object, ...], tuple[Pick, Port]] = {}
         for p in eligible:
             if p.need.guard != n.guard or p.option.method.version in n.ancestry:
                 continue
+            choices.inspect(n, len(p.option.method.outputs))
             for provided in p.option.method.outputs:
                 if index.rules.check(provided, n.goal).direct:
-                    sources.append((p, provided))
-        if len(sources) == 1:
-            selected, port = sources[0]
+                    # Identical explicitly reusable calls collapse to one step in
+                    # graph._fold. Distinct paths, arguments or output keys do not.
+                    identity = (p.option.method.version, p.arguments, provided.key)
+                    sources.setdefault(identity, (p, provided))
+        if sources:
+            consumer = picks[n.parent]
+            options = {
+                Supply.reusable(p, provided): (p, provided)
+                for p, provided in sources.values()
+            }
+            source = choices.choose(
+                consumer.need, consumer.option, n.goal, "reuse", tuple(options)
+            )
+            if source is None:
+                out[n.position] = None
+                continue
+            selected, port = next(
+                pair for item, pair in options.items() if item.source == source
+            )
             candidate = Option(selected.option.method, port, None)
             alternatives = tuple(
                 other for other in index.candidates(n.goal) if other != candidate

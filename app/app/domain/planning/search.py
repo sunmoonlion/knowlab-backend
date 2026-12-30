@@ -15,6 +15,7 @@ from .decisions import Decision, Gap, Question
 from .draft import Draft
 from .graph import Changes, Need, Pick, check_draft, materialize, roots
 from .reduction import grounded, reusable
+from .sources import Selection, SourceChoices, SourceDecision, SourceLimit, Supply
 
 
 class Budget(Closed, frozen=True):
@@ -22,6 +23,7 @@ class Budget(Closed, frozen=True):
     goals: int = Field(default=1024, ge=1, le=10000)
     window: int = Field(default=4096, ge=1, le=8192)
     choices: int = Field(default=4096, ge=1, le=50000)
+    source_checks: int = Field(default=50000, ge=1, le=1000000)
     depth: int = Field(default=16, ge=1, le=24)
 
 
@@ -43,8 +45,10 @@ class Result(Closed, frozen=True):
     questions: tuple[Question, ...]
     gaps: tuple[Gap, ...]
     trace: tuple[Trace, ...]
+    comparisons: tuple[Selection, ...]
     scans: int
     examined: int
+    source_checks: int
 
 
 @dataclass
@@ -52,6 +56,7 @@ class Search:
     index: Index
     budget: Budget
     decisions: tuple[Decision, ...]
+    source_decisions: tuple[SourceDecision, ...]
     wave: int = 0
     examined: int = 0
     goals: int = 0
@@ -70,6 +75,12 @@ class Search:
         self.d = self.index.draft
         self.revision = self.d.fingerprint()
         self.catalog = self.index.snapshot.fingerprint()
+        self.sources = SourceChoices(
+            self.revision,
+            self.catalog,
+            self.source_decisions,
+            self.budget.source_checks,
+        )
         self.approved: dict[Question, Decision] = {}
         for answer in self.decisions:
             q = answer.request.question
@@ -119,8 +130,10 @@ class Search:
             questions=() if state == "stopped" else tuple(self.questions.values()),
             gaps=tuple(gaps),
             trace=tuple(self.trace),
+            comparisons=tuple(self.sources.records.values()),
             scans=self.index.scans,
             examined=self.examined,
+            source_checks=self.sources.checked,
         )
 
     def forget(self, key: str) -> None:
@@ -276,13 +289,15 @@ class Search:
                 if choice.each == arg.key
                 else arg
             )
-            matches = [
-                p for p in self.d.inputs if self.index.rules.check(p, need).direct
-            ]
-            if len(matches) > 1:
-                return None
+            self.sources.inspect(n, len(self.d.inputs))
+            matches = self.index.external(need)
             if matches:
-                args.append((need, Source(port=matches[0].key)))
+                source = self.sources.choose(
+                    n, choice, need, "input", tuple(Supply.caller(p) for p in matches)
+                )
+                if source is None:
+                    return None
+                args.append((need, source))
                 continue
             children.append(
                 Need(
@@ -334,19 +349,25 @@ class Search:
             self.queue.extend(children)
             return
         # Offers must be author-approved responsibilities, never inferred samples.
+        self.sources.inspect(n, len(self.d.offers))
         offers = [p for p in self.d.offers if self.index.rules.check(p, n.goal).direct]
-        if (
-            n.parent
-            and not n.column
-            and len(offers) == 1
-            and self.index.snapshot.complete
-        ):
+        if n.parent and not n.column and offers and self.index.snapshot.complete:
             parent = self.picks[n.parent]
+            source = self.sources.choose(
+                parent.need,
+                parent.option,
+                n.goal,
+                "offer",
+                tuple(Supply.caller(p) for p in offers),
+            )
+            if source is None:
+                self.exhausted(n, "ambiguous_input")
+                return
             self.picks[n.parent] = Pick(
                 parent.need,
                 parent.option,
                 parent.remaining,
-                (*parent.arguments, (n.goal, Source(port=offers[0].key))),
+                (*parent.arguments, (n.goal, source)),
             )
             self.log(n, "suggest_input")
             return
@@ -370,11 +391,21 @@ class Search:
 
     def reduce(self) -> None:
         open_goals = (n for n in self.queue if n.position not in self.resume)
-        reuse = reusable(self.index, self.picks, open_goals)
-        for key, pick in reuse.items():
+        reuse = reusable(self.index, self.picks, open_goals, self.sources)
+        original, self.queue = self.queue, []
+        for n in original:
+            if self.cancelled(n) and n.position not in self.resume:
+                continue
+            key = n.position
+            if key not in reuse:
+                self.queue.append(n)
+                continue
+            pick = reuse[key]
+            if pick is None:
+                self.exhausted(n, "ambiguous_input")
+                continue
             self.picks[key] = pick
             self.log(pick.need, "shared_source", pick.option.method.version)
-        self.queue = [n for n in self.queue if n.position not in reuse]
         returned = grounded(self.picks)
         for key in sorted(
             returned - self.returned,
@@ -385,6 +416,13 @@ class Search:
         self.returned = returned
 
     def run(self) -> Result:
+        try:
+            return self._waves()
+        except SourceLimit as limit:
+            self.block(limit.need, "source_limit")
+            return self.result("limited")
+
+    def _waves(self) -> Result:
         if not self.queue:
             return self.result("waiting")
         while self.queue:
@@ -433,7 +471,10 @@ def solve(
     *,
     budget: Budget | None = None,
     decisions: tuple[Decision, ...] = (),
+    source_decisions: tuple[SourceDecision, ...] = (),
 ) -> Result:
     """Replay pinned inputs deterministically. No side effects or external retries."""
     bounds = budget or Budget()
-    return Search(Index(draft, catalog, window=bounds.window), bounds, decisions).run()
+    return Search(
+        Index(draft, catalog, window=bounds.window), bounds, decisions, source_decisions
+    ).run()

@@ -107,6 +107,24 @@ class Index:
                     self.by_term[t].append((m, p))
         self.cache: dict[Port, tuple[Option, ...]] = {}
         self.scans = 0
+        self._inputs: dict[Port, tuple[Port, ...]] = {}
+        self._hint_checks = window
+
+    def external(self, requirement: Port) -> tuple[Port, ...]:
+        if requirement not in self._inputs:
+            self._inputs[requirement] = tuple(
+                p for p in self.draft.inputs if self.rules.check(p, requirement).direct
+            )
+        return self._inputs[requirement]
+
+    def _immediate(self, requirement: Port) -> bool:
+        # A sort hint must not multiply the search window by all input pairs.
+        if requirement not in self._inputs:
+            size = len(self.draft.inputs)
+            if size > self._hint_checks:
+                return False
+            self._hint_checks -= size
+        return len(self.external(requirement)) == 1
 
     def candidates(self, goal: Port) -> tuple[Option, ...]:
         normalized = goal.model_copy(update={"key": "slot"})
@@ -140,12 +158,10 @@ class Index:
             self.uncertain.add(normalized)
         # Prefer equally priced directly available sources. This is only an
         # ordering hint. The search must still prove each argument separately.
-        inputs = self.draft.inputs
 
         def pending(option: Option) -> tuple[int, bool]:
             available = not option.each and all(
-                sum(self.rules.check(p, arg).direct for p in inputs) == 1
-                for arg in option.method.inputs
+                self._immediate(arg) for arg in option.method.inputs
             )
             return option.method.limits.cost, not available
 
