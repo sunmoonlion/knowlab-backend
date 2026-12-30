@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from app.domain.method_contract.model import Definition
-from app.domain.planning.approach import Brief, Outline, Reviewed
+from app.domain.planning.approach import Brief, Outline, Reviewed, TaskBasis
 from app.domain.planning.catalog import Catalog
 from app.domain.planning.draft import Draft
 from app.domain.planning.search import Budget, Result
@@ -67,6 +67,7 @@ def export(app: Path, *, check: bool) -> None:
                             Brief,
                             Outline,
                             Reviewed,
+                            TaskBasis,
                             Catalog,
                             Budget,
                             Result,
