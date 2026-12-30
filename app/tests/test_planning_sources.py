@@ -110,7 +110,7 @@ def test_scoped_equivalence_must_cover_every_alternative_and_each_consumer():
             Source(port="reserve"),
         ]
         assert all(c.reason == "equivalent" for c in outcome.comparisons)
-        assert review(outcome.changes.definition).leaves == 2
+        assert review(outcome.changes.definition).size.leaves == 2
 
 
 def test_two_reusable_sources_cannot_be_silently_replaced_by_a_third_call():
@@ -131,7 +131,7 @@ def test_two_reusable_sources_cannot_be_silently_replaced_by_a_third_call():
         assert entry.request.origin == "reuse"
         result = solve(d, cat, source_decisions=(proof(entry.request),))
         assert result.changes and result.changes.definition
-        assert review(result.changes.definition).leaves == 3
+        assert review(result.changes.definition).size.leaves == 3
         calls = {c.key: c for c in result.changes.procedure}
         actual = next(c for c in calls.values() if c.method.method == "finish")
         step = actual.inputs[0].routes[0].source.step
@@ -146,7 +146,7 @@ def test_same_version_and_same_inputs_are_a_single_reusable_provider():
     )
     result = solve(draft(y, z, r), catalog(reader, tool("finish", r, x)))
     assert result.changes and result.changes.definition and not result.comparisons
-    assert review(result.changes.definition).leaves == 2
+    assert review(result.changes.definition).size.leaves == 2
 
 
 def test_truncated_comparison_cannot_approve_one_or_trigger_new_work():

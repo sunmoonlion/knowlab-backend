@@ -1,5 +1,6 @@
 """Synthetic catalog builder shared by independent review and planning tests."""
 
+from app.domain.method_contract.capacity import Capacity, Quota
 from app.domain.method_contract.model import (
     Binding,
     Call,
@@ -62,7 +63,7 @@ def tool(
         outputs=(out,),
         checks=checks(out),
         rights=(right(name),),
-        limits=Limits(cost=fee),
+        limits=Limits(currency="CNY", cost=fee),
         reusable=reuse,
     )
 
@@ -88,7 +89,7 @@ def expert(
         exports=exports,
         checks=checks(*outputs),
         rights=tuple(dict.fromkeys(r for m in children for r in m.rights)),
-        limits=Limits(cost=100),
+        limits=Limits(currency="CNY", cost=100),
     )
 
 
@@ -105,8 +106,20 @@ def vocabulary(*methods: Method, extra: tuple[Port, ...] = ()) -> Vocabulary:
 
 def package(main: Method, *methods: Method) -> Definition:
     return Definition(
-        schema_version="sunmoon.expert.1",
+        schema_version="sunmoon.expert.2",
         root=main.version,
         methods=(main, *methods),
         vocabulary=vocabulary(main, *methods),
+    )
+
+
+def capacity(*methods: Method) -> Capacity:
+    resources = dict.fromkeys(r.resource for m in methods for r in m.rights)
+    return Capacity(
+        revision="lab-v1",
+        currency="CNY",
+        cost=10000,
+        max_batch=100,
+        attempts=300,
+        quotas=tuple(Quota(resource=r, attempts=300) for r in resources),
     )

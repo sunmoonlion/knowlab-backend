@@ -1,6 +1,6 @@
 """Emit only reviewed contract bytes, never the catalog or planning history."""
 
-from expert_examples import checks, port, tool, version, vocabulary
+from expert_examples import capacity, checks, port, tool, version, vocabulary
 
 from app.domain.method_contract.model import (
     Batch,
@@ -43,12 +43,13 @@ def build(
         inputs=inputs,
         outputs=(out,),
         checks=checks(out),
-        limits=Limits(cost=100),
+        limits=Limits(currency="CNY", cost=100),
         cases=cases,
     )
     catalog = Catalog(
         revision="pinned",
         methods=methods + nested,
+        capacity=capacity(*methods, *nested),
         nested=tuple(
             (m.version, c.key, c.method) for m in (*methods, *nested) for c in m.calls
         ),

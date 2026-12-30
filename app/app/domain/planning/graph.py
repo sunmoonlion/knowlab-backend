@@ -3,6 +3,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 
+from app.domain.method_contract.capacity import Demand
 from app.domain.method_contract.model import (
     Binding,
     Call,
@@ -17,7 +18,7 @@ from app.domain.method_contract.model import (
     Source,
     Version,
 )
-from app.domain.method_contract.review import Rejected, Size, review
+from app.domain.method_contract.review import Rejected, review
 
 from .catalog import Index, Option
 from .draft import Draft
@@ -210,7 +211,7 @@ def materialize(index: Index, picks: dict[str, Pick]) -> Changes:
     )
 
 
-def check_draft(index: Index, definition: Definition) -> Size:
+def check_draft(index: Index, definition: Definition) -> Demand:
     """Independent review for hand-written or suggested definitions."""
     d = index.draft
     root = next((m for m in definition.methods if m.version == d.version), None)
@@ -253,4 +254,13 @@ def check_draft(index: Index, definition: Definition) -> Size:
         needed = {r for call in root.calls for r in index.methods[call.method].rights}
         if set(root.rights) != needed:
             raise Rejected("draft", "excess_right")
-    return review(definition)
+    demand = review(definition)
+    capacity = index.snapshot.capacity
+    if capacity.currency != d.limits.currency:
+        raise Rejected("draft", "currency")
+    short = demand.shortage(capacity)
+    if isinstance(short, Version):
+        raise Rejected(short.method, "resource_capacity")
+    if short:
+        raise Rejected("draft", short + "_capacity")
+    return demand

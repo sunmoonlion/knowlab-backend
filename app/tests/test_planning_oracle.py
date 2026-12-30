@@ -2,7 +2,7 @@
 
 from itertools import product
 
-from expert_examples import checks, port, term, tool, version, vocabulary
+from expert_examples import capacity, checks, port, term, tool, version, vocabulary
 
 from app.domain.method_contract.model import Agreement, Facet, Limits, Meaning
 from app.domain.planning.catalog import Catalog
@@ -22,7 +22,7 @@ def test_four_independent_inputs_must_have_one_common_edition():
         purpose="research",
         outputs=(out,),
         checks=checks(out),
-        limits=Limits(cost=8),
+        limits=Limits(currency="CNY", cost=8),
     )
     variants = {}
     for i in range(8):
@@ -48,6 +48,7 @@ def test_four_independent_inputs_must_have_one_common_edition():
             revision="oracle",
             complete=True,
             methods=methods,
+            capacity=capacity(*methods),
             granted=tuple(m.version for m in methods),
         )
         r = solve(d, catalog)
@@ -87,7 +88,7 @@ def test_reachable_by_independent_forward_closure_with_cycles_and_choices():
         purpose="research",
         outputs=(a, b),
         checks=checks(a, b),
-        limits=Limits(cost=60),
+        limits=Limits(currency="CNY", cost=60),
     )
     solutions = 0
     for enabled in product((False, True), repeat=len(rules)):
@@ -104,6 +105,7 @@ def test_reachable_by_independent_forward_closure_with_cycles_and_choices():
             complete=True,
             vocabulary=vocab,
             methods=catalog,
+            capacity=capacity(*catalog),
             granted=tuple(catalog[i].version for i in chosen),
         )
         r = solve(goal, scope)

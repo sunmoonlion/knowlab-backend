@@ -3,6 +3,7 @@ from itertools import product
 import pytest
 from expert_examples import expert, package, port, term, tool, version, vocabulary, wire
 
+from app.domain.method_contract.capacity import Size
 from app.domain.method_contract.model import (
     Batch,
     Binding,
@@ -20,7 +21,7 @@ from app.domain.method_contract.model import (
     Vocabulary,
 )
 from app.domain.method_contract.quality import Semantics, joint
-from app.domain.method_contract.review import Rejected, Size, review
+from app.domain.method_contract.review import Rejected, review
 from app.domain.method_contract.values import (
     Cell,
     Evidence,
@@ -155,7 +156,11 @@ def test_exhaustive_cases_and_authority_without_splicing():
     exp = Binding(target="report", routes=routes)
     m = expert("summary", (mode,), (out,), (ca, cb), (exp,), (leaf,))
     d = package(m, leaf)
-    assert review(decode(Definition, d.model_dump_json().encode())) == Size(2, 2, 1, 1)
+    assert review(decode(Definition, d.model_dump_json().encode())).size == Size(
+        2, 2, 1, 1
+    )
+    assert review(d).attempts == 1 and review(d).local_steps == 1
+    assert review(d).loads[0].attempts == 1
     split = tuple(
         leaf.rights[0].model_copy(update={"fields": (f,)}) for f in ("id", "data")
     )
@@ -197,7 +202,10 @@ def test_per_object_limits_and_orphans():
         (wire("d", "d", "join"),),
         (child, h),
     )
-    assert review(package(root, child, f, g, h)) == Size(3, 11, 7, 7)
+    demand = review(package(root, child, f, g, h))
+    assert demand.size == Size(3, 11, 7, 7)
+    assert (demand.local_steps, demand.largest_batch, demand.attempts) == (4, 3, 7)
+    assert sorted(q.attempts for q in demand.loads) == [1, 3, 3]
     with pytest.raises(Rejected, match="size"):
         review(
             package(

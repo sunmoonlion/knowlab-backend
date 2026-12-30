@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from app.domain.method_contract.capacity import Demand
 from app.domain.method_contract.model import Closed, Digest, Key, Port, Source, Version
 from app.domain.method_contract.review import Rejected
 
@@ -42,6 +43,8 @@ class Result(Closed, frozen=True):
         "suggested", "needs_checks", "limited", "waiting", "stopped", "gap", "conflict"
     ]
     changes: Changes | None
+    capacity_revision: Key
+    demand: Demand | None
     questions: tuple[Question, ...]
     gaps: tuple[Gap, ...]
     trace: tuple[Trace, ...]
@@ -114,6 +117,7 @@ class Search:
             "conflict",
         ],
         change: Changes | None = None,
+        demand: Demand | None = None,
     ) -> Result:
         gaps = list(self.gaps.values())
         if state in ("waiting", "conflict", "gap"):
@@ -127,6 +131,8 @@ class Search:
             catalog=self.catalog,
             state=state,
             changes=change,
+            capacity_revision=self.index.snapshot.capacity.revision,
+            demand=demand,
             questions=() if state == "stopped" else tuple(self.questions.values()),
             gaps=tuple(gaps),
             trace=tuple(self.trace),
@@ -456,8 +462,8 @@ class Search:
                 changes = materialize(self.index, self.picks)
                 if changes.definition is None:
                     return self.result("needs_checks", changes)
-                check_draft(self.index, changes.definition)
-                return self.result("suggested", changes)
+                demand = check_draft(self.index, changes.definition)
+                return self.result("suggested", changes, demand)
             except Rejected as exc:
                 if not self.joint_conflict(exc):
                     self.block(next(iter(self.picks.values())).need, exc.reason)

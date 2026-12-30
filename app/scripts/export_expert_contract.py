@@ -29,7 +29,9 @@ def export(app: Path, *, check: bool) -> None:
     original = {p.name: p.read_bytes() for p in sorted(SOURCE.glob("*.py"))}
     generated = {k: HEADER + v for k, v in original.items()}
     lock = {
-        "version": "sunmoon.expert.1",
+        "version": Definition.model_json_schema()["properties"]["schema_version"][
+            "const"
+        ],
         "generator": digest(Path(__file__).read_bytes()),
         "source_revision": revision(original),
         "schema": digest(

@@ -1,7 +1,7 @@
 from itertools import permutations
 
 import pytest
-from expert_examples import checks, port, term, tool, version, vocabulary
+from expert_examples import capacity, checks, port, term, tool, version, vocabulary
 
 from app.domain.method_contract.model import (
     Agreement,
@@ -34,6 +34,7 @@ def catalog(*methods: Method, extra: tuple[Port, ...] = ()) -> Catalog:
     return Catalog(
         revision="v1",
         methods=methods,
+        capacity=capacity(*methods),
         complete=True,
         vocabulary=vocabulary(*methods, extra=extra),
         granted=tuple(m.version for m in methods),
@@ -47,7 +48,7 @@ def draft(*outputs: Port) -> Draft:
         purpose="research",
         outputs=outputs,
         checks=checks(*outputs),
-        limits=Limits(cost=100),
+        limits=Limits(currency="CNY", cost=100),
     )
 
 
@@ -149,7 +150,7 @@ def test_read_sharing_requires_explicit_permission():
         r = solve(draft(a, b), cat)
         assert r.scans == 3
         assert r.changes and r.changes.definition
-        assert review(r.changes.definition).leaves == (3 if permit else 4)
+        assert review(r.changes.definition).size.leaves == (3 if permit else 4)
 
 
 def test_directional_joint_failure_reopens_selection():
@@ -203,7 +204,7 @@ def test_conditions_not_derived_from_conflicting_candidates():
     d = draft(result).model_copy(update={"inputs": (mode,), "cases": (policy,)})
     r = solve(d, cat)
     assert r.changes and r.changes.definition
-    assert review(r.changes.definition).leaves == 1
+    assert review(r.changes.definition).size.leaves == 1
     assert len(r.changes.procedure) == 2
     single = solve(draft(result), cat)
     assert single.changes and len(single.changes.procedure) == 1
@@ -218,7 +219,7 @@ def test_map_requires_bounded_source_and_review_independent_from_search():
     cat = catalog(tool("accept", receipt, row))
     r = solve(d, cat)
     assert r.changes and r.changes.definition
-    assert review(r.changes.definition).leaves == 8
+    assert review(r.changes.definition).size.leaves == 8
     assert r.changes.procedure[0].each == "order"
     changed = d.model_copy(update={"outputs": (receipt,)})
     with pytest.raises(Rejected, match="changed_commitment"):

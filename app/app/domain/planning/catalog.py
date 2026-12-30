@@ -6,6 +6,7 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
+from app.domain.method_contract.capacity import Capacity
 from app.domain.method_contract.model import (
     Call,
     Closed,
@@ -33,6 +34,7 @@ class Boundary(Closed, frozen=True):
 class Catalog(Closed, frozen=True):
     revision: Key
     vocabulary: Vocabulary
+    capacity: Capacity
     # The caller supplies signed-off versions, including transitive definitions.
     methods: tuple[Method, ...] = Field(max_length=2048)
     granted: tuple[Version, ...] = Field(max_length=2048)
@@ -218,7 +220,7 @@ class Index:
             ),
         )
         return Definition(
-            schema_version="sunmoon.expert.1",
+            schema_version="sunmoon.expert.2",
             root=root.version,
             methods=tuple(selected.values()),
             vocabulary=vocab,
