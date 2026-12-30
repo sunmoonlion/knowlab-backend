@@ -31,33 +31,56 @@ class Boundary(Closed, frozen=True):
     evidence: Key
 
 
+class PlanningGrant(Closed, frozen=True):
+    """A current statement from the authority. A listing cannot grant composition."""
+
+    receipt: Key
+    beneficiary: Key
+    purpose: Key
+    method: Version
+    use: Literal["personal", "public", "direct", "comparison"]
+    registration: Key | None
+    via: tuple[Version, Key] | None = None
+    expires: int | None = Field(default=None, ge=0)
+
+    def applies(self, draft: Draft, at: int) -> bool:
+        return (
+            self.beneficiary == draft.author
+            and self.purpose == draft.purpose
+            and self.use == draft.composition
+            and self.registration is not None
+            and (self.expires is None or at < self.expires)
+        )
+
+
 class Catalog(Closed, frozen=True):
     revision: Key
     vocabulary: Vocabulary
     capacity: Capacity
     # The caller supplies signed-off versions, including transitive definitions.
     methods: tuple[Method, ...] = Field(max_length=2048)
-    granted: tuple[Version, ...] = Field(max_length=2048)
-    # Additional dependency-only grants are tied to an exact parent call site.
-    nested: tuple[tuple[Version, Key, Version], ...] = Field(
-        default=(), max_length=4096
-    )
+    checked_at: int = Field(ge=0)
+    grants: tuple[PlanningGrant, ...] = Field(max_length=6144)
     complete: bool
     findings: tuple[Boundary, ...] = Field(default=(), max_length=1024)
 
     @model_validator(mode="after")
     def unambiguous(self) -> Self:
         distinct(tuple(m.version for m in self.methods))
-        distinct(self.granted)
-        distinct(self.nested)
+        distinct(tuple(g.receipt for g in self.grants))
         distinct(
             tuple(
                 f.requirement.model_copy(update={"key": "subject"})
                 for f in self.findings
             )
         )
-        if not set(self.granted) <= {m.version for m in self.methods}:
-            raise ValueError("missing authorized method revision")
+        versions = {m.version for m in self.methods}
+        edges = {(m.version, c.key, c.method) for m in self.methods for c in m.calls}
+        for g in self.grants:
+            if g.method not in versions:
+                raise ValueError("missing authorized method revision")
+            if g.via and (*g.via, g.method) not in edges:
+                raise ValueError("unregistered embedded call")
         return self
 
 
@@ -79,13 +102,20 @@ class Index:
         self.draft = draft
         self.snapshot = catalog
         self.rules = Semantics(catalog.vocabulary, draft.purpose)
-        allowed = set(catalog.granted) - set(draft.excluded) - {draft.version}
+        current = tuple(
+            g for g in catalog.grants if g.applies(draft, catalog.checked_at)
+        )
+        allowed = (
+            {g.method for g in current if g.via is None}
+            - set(draft.excluded)
+            - {draft.version}
+        )
         self.methods = {
             m.version: m
             for m in catalog.methods
             if m.version in allowed and m.purpose == draft.purpose
         }
-        self.nested = set(catalog.nested)
+        self.nested = {(*g.via, g.method) for g in current if g.via}
         self.dependencies = {
             m.version: m
             for m in catalog.methods

@@ -1,6 +1,7 @@
 """Emit only reviewed contract bytes, never the catalog or planning history."""
 
 from expert_examples import capacity, checks, port, tool, version, vocabulary
+from planning_permits import grants
 
 from app.domain.method_contract.model import (
     Batch,
@@ -37,6 +38,8 @@ def build(
     nested: tuple[Method, ...] = (),
 ) -> Definition:
     d = Draft(
+        author="writer",
+        composition="personal",
         version=version(name),
         goal=name,
         purpose="research",
@@ -47,13 +50,18 @@ def build(
         cases=cases,
     )
     catalog = Catalog(
+        checked_at=10,
         revision="pinned",
         methods=methods + nested,
         capacity=capacity(*methods, *nested),
-        nested=tuple(
-            (m.version, c.key, c.method) for m in (*methods, *nested) for c in m.calls
+        grants=grants(
+            *methods,
+            embedded=tuple(
+                (m.version, c.key, c.method)
+                for m in (*methods, *nested)
+                for c in m.calls
+            ),
         ),
-        granted=tuple(m.version for m in methods),
         complete=True,
         vocabulary=vocabulary(*methods, *nested, extra=(*inputs, out)),
     )

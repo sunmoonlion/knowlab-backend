@@ -2,6 +2,7 @@
 
 import pytest
 from expert_examples import checks, expert, port, tool, wire
+from planning_permits import grants
 from test_expert_planning import catalog, draft
 
 from app.domain.method_contract.model import Call, Meaning, Term
@@ -23,10 +24,10 @@ def test_embedded_grant_is_not_a_direct_call_grant():
         (inner,),
     )
     d = draft(y).model_copy(update={"inputs": (x,)})
-    scope = catalog(wrapper, inner).model_copy(update={"granted": (wrapper.version,)})
+    scope = catalog(wrapper, inner).model_copy(update={"grants": grants(wrapper)})
     assert not solve(d, scope).changes
     grant = (wrapper.version, "inside", inner.version)
-    cat = scope.model_copy(update={"nested": (grant,)})
+    cat = scope.model_copy(update={"grants": grants(wrapper, embedded=(grant,))})
     outcome = solve(d, cat)
     assert outcome.changes and outcome.changes.definition
     assert [p.method for p in outcome.changes.procedure] == [wrapper.version]
@@ -140,8 +141,7 @@ def test_requirement_preview_retains_nested_approval_and_input_location():
     d = draft(y).model_copy(update={"inputs": (x,)})
     scope = catalog(top, lower).model_copy(
         update={
-            "granted": (top.version,),
-            "nested": ((top.version, "query", lower.version),),
+            "grants": grants(top, embedded=((top.version, "query", lower.version),)),
         }
     )
     change = solve(d, scope).changes
@@ -202,3 +202,36 @@ def test_incomplete_search_takes_priority_over_a_missing_finding():
     )
     result = solve(draft(x), scope)
     assert result.state == "waiting" and result.gaps[0].reason == "incomplete"
+
+
+def test_direct_use_comparison_and_personal_use_do_not_allow_publication():
+    y = port("out")
+    method = tool("listed", y)
+    d = draft(y)
+    scope = catalog(method)
+    grant = scope.grants[0]
+    own = solve(d, scope)
+    assert own.changes and own.changes.definition
+    for change in (
+        {"use": "direct"},
+        {"use": "comparison"},
+        {"beneficiary": "someone"},
+        {"registration": None},
+        {"purpose": "another"},
+        {"expires": 10},
+    ):
+        other = scope.model_copy(update={"grants": (grant.model_copy(update=change),)})
+        assert not Index(d, other).candidates(y)
+        with pytest.raises(Rejected, match="dependency_not_granted"):
+            check_draft(Index(d, other), own.changes.definition)
+    public = d.model_copy(update={"composition": "public"})
+    assert not Index(public, scope).candidates(y)
+    with pytest.raises(Rejected, match="dependency_not_granted"):
+        check_draft(Index(public, scope), own.changes.definition)
+    allowed = scope.model_copy(
+        update={"grants": (grant.model_copy(update={"use": "public"}),)}
+    )
+    result = solve(public, allowed)
+    assert result.changes and result.changes.definition
+    assert result.draft != own.draft and result.catalog != own.catalog
+    assert b"writer" not in result.changes.definition.model_dump_json().encode()

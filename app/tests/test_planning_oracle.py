@@ -3,6 +3,7 @@
 from itertools import product
 
 from expert_examples import capacity, checks, port, term, tool, version, vocabulary
+from planning_permits import grants
 
 from app.domain.method_contract.model import Agreement, Facet, Limits, Meaning
 from app.domain.planning.catalog import Catalog
@@ -17,6 +18,8 @@ def test_four_independent_inputs_must_have_one_common_edition():
     ag = Agreement(ports=tuple(p.key for p in slots), dimension=edition)
     root = tool("report", out, *slots).model_copy(update={"agreements": (ag,)})
     d = Draft(
+        author="writer",
+        composition="personal",
         version=version("review"),
         goal="交齐四份同版凭据",
         purpose="research",
@@ -44,12 +47,13 @@ def test_four_independent_inputs_must_have_one_common_edition():
         )
         methods = (root, *(variants[i, v] for i, v in enumerate(row) if v))
         catalog = Catalog(
+            checked_at=10,
             vocabulary=vocab,
             revision="oracle",
             complete=True,
             methods=methods,
             capacity=capacity(*methods),
-            granted=tuple(m.version for m in methods),
+            grants=grants(*methods),
         )
         r = solve(d, catalog)
         assert (r.state == "suggested") == possible, (row, r)
@@ -83,6 +87,8 @@ def test_reachable_by_independent_forward_closure_with_cycles_and_choices():
     catalog = tuple(tool(f"op{i}", head, *body) for i, (head, body) in enumerate(rules))
     vocab = vocabulary(*catalog)
     goal = Draft(
+        author="writer",
+        composition="personal",
         version=version("full"),
         goal="取得 a 和 b",
         purpose="research",
@@ -101,12 +107,13 @@ def test_reachable_by_independent_forward_closure_with_cycles_and_choices():
             known.update(new)
         possible = {a, b} <= known
         scope = Catalog(
+            checked_at=10,
             revision="finite",
             complete=True,
             vocabulary=vocab,
             methods=catalog,
             capacity=capacity(*catalog),
-            granted=tuple(catalog[i].version for i in chosen),
+            grants=grants(*(catalog[i] for i in chosen)),
         )
         r = solve(goal, scope)
         assert (r.state == "suggested") == possible, (chosen, r)

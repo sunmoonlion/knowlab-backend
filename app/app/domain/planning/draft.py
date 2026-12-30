@@ -31,6 +31,8 @@ class CaseRule(Closed, frozen=True):
 
 class Draft(Closed, frozen=True):
     version: Version
+    author: Key
+    composition: Literal["personal", "public"]
     goal: Note
     purpose: Key
     inputs: tuple[Port, ...] = Field(default=(), max_length=64)

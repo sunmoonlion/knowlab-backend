@@ -2,6 +2,7 @@ from itertools import permutations
 
 import pytest
 from expert_examples import capacity, checks, port, term, tool, version, vocabulary
+from planning_permits import grants
 
 from app.domain.method_contract.model import (
     Agreement,
@@ -32,17 +33,20 @@ from app.domain.planning.search import Budget, solve
 
 def catalog(*methods: Method, extra: tuple[Port, ...] = ()) -> Catalog:
     return Catalog(
+        checked_at=10,
         revision="v1",
         methods=methods,
         capacity=capacity(*methods),
         complete=True,
         vocabulary=vocabulary(*methods, extra=extra),
-        granted=tuple(m.version for m in methods),
+        grants=grants(*methods),
     )
 
 
 def draft(*outputs: Port) -> Draft:
     return Draft(
+        author="writer",
+        composition="personal",
         version=version("owner"),
         goal="核对每件商品的签收明细和出处",
         purpose="research",
@@ -90,7 +94,7 @@ def test_only_granted_exhausted_catalog_and_resource_boundaries():
     private = tool("private", out)
     public = tool("public", out, needed)
     cat = catalog(public, private).model_copy(
-        update={"granted": (public.version,), "complete": False}
+        update={"grants": grants(public), "complete": False}
     )
     d = draft(out)
     r = solve(d, cat)
