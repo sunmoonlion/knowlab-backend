@@ -388,7 +388,7 @@ class FormalMethodService:
 
     async def tool_operation(
         self, owner: str, method_id: str, revision: int, reference: str
-    ):
+    ) -> dict[str, Any]:
         from app.application.services.method_drafts import MethodDraftService
 
         drafts = MethodDraftService(self.repo)
@@ -590,7 +590,11 @@ class FormalMethodService:
         )
 
     @staticmethod
-    def _resource_version(implementation, installation, catalog):
+    def _resource_version(
+        implementation: object,
+        installation: tuple[UUID, int] | None,
+        catalog: dict[str, Any],
+    ) -> FormalMethodSource:
         try:
             requested = ImplementationRef.model_validate(implementation)
         except ValueError as exc:
