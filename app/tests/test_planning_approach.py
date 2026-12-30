@@ -188,3 +188,65 @@ def test_no_offer_circumvention_after_a_producer_is_excluded():
     assert outcome.state == "waiting"
     assert outcome.questions[0].goal.key == "baseline"
     assert not outcome.changes
+
+
+def test_order_outline_cannot_be_used_as_an_authored_method():
+    d, cat, b, raw = example()
+    decision = adopt(d, cat, b.model_copy(update={"order": "a" * 64}), raw)
+    with pytest.raises(ValueError, match="wrong_approach_decision"):
+        solve(d, cat, reviewed=decision)
+
+
+def test_required_professional_step_is_used_on_every_reachable_branch():
+    from app.domain.method_contract.model import Route, Scalar, Source
+    from app.domain.method_contract.review import review
+    from app.domain.planning.draft import CaseRule
+
+    d, cat, b, raw = example()
+    mode = port("mode").model_copy(
+        update={"scalar": Scalar(kind="text", choices=("A", "B"))}
+    )
+    other = cat.methods[1].model_copy(update={"version": version("other")})
+    case = CaseRule(
+        output="assessment",
+        selector="mode",
+        cases=(("A", version("evaluate")), ("B", other.version)),
+    )
+    current = d.model_copy(update={"inputs": (*d.inputs, mode), "cases": (case,)})
+    scope = catalog(*cat.methods, other, extra=(mode,))
+    brief = b.model_copy(
+        update={
+            "draft": current.fingerprint(),
+            "vocabulary": scope.vocabulary.fingerprint(),
+        }
+    )
+    consent = adopt(current, scope, brief, raw)
+    result = solve(current, scope, reviewed=consent)
+    assert result.state == "suggested"
+    definition = result.changes.definition
+    root = definition.methods[0]
+    assert len(root.calls) == 6 and result.demand.local_steps == 3
+    # Keep the first path intact and silently replace only the second calculation
+    # with the author's initially available field. Ordinary type checks still pass.
+    altered = []
+    for call in root.calls:
+        if call.when.equals == "B":
+            if call.method != other.version:
+                continue
+            bypass = Route(source=Source(port="baseline"))
+            call = call.model_copy(
+                update={
+                    "inputs": tuple(
+                        item.model_copy(update={"routes": (bypass,)})
+                        if item.target == "baseline"
+                        else item
+                        for item in call.inputs
+                    )
+                }
+            )
+        altered.append(call)
+    index = Index(current, scope, reviewed=consent)
+    shortcut = index.close(root.model_copy(update={"calls": tuple(altered)}))
+    assert review(shortcut).local_steps == 3
+    with pytest.raises(Rejected, match="missing_business_step"):
+        check_draft(index, shortcut)
