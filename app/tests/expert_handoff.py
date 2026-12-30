@@ -200,6 +200,11 @@ def observatory() -> Definition:
 
 def annual() -> Definition:
     company, end = port("issuer"), port("closing_year")
+    from app.domain.method_contract.model import ReadingPolicy
+
+    policy = ReadingPolicy(
+        kind="line", modes=("as_of",), formats=("table", "pages"), initial_only=True
+    )
     ledger = Port(
         key="years",
         meaning=port("annual_statement").meaning,
@@ -208,7 +213,10 @@ def annual() -> Definition:
             Column(
                 key=k,
                 meaning=Meaning(
-                    terms=port(k).meaning.terms, unit="CNY", evidence=("line",)
+                    terms=port(k).meaning.terms,
+                    unit="CNY",
+                    evidence=("line",),
+                    reading=policy,
                 ),
                 scalar=Scalar(kind="decimal", scale=2),
             )

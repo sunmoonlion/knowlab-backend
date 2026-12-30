@@ -319,3 +319,31 @@ def test_agent_proposal_bound_to_quote_template_and_base_revision():
     ):
         with pytest.raises(ValueError):
             preview(d, vocab, req, req.fingerprint(), invalid)
+
+
+def test_planning_uses_the_disclosure_rule_not_a_convenient_existing_edition():
+    from app.domain.method_contract.model import ReadingPolicy
+
+    p = port("finding")
+
+    def channel(**options):
+        rule = ReadingPolicy(kind="publication", formats=("table",), **options)
+        return p.model_copy(
+            update={
+                "meaning": Meaning(
+                    terms=p.meaning.terms, evidence=("publication",), reading=rule
+                )
+            }
+        )
+
+    goal = channel(modes=("as_of",), initial_only=True)
+    a = tool(
+        "latest", channel(modes=("latest",), initial_only=True, max_age_seconds=30)
+    )
+    b = tool("corrected", channel(modes=("as_of",)))
+    c = tool("original", goal)
+    d = draft(goal)
+    cat = catalog(a, b, c)
+    assert [o.method.version for o in Index(d, cat).candidates(goal)] == [c.version]
+    assert solve(d, cat).state == "suggested"
+    assert solve(d, catalog(a, b)).state != "suggested"

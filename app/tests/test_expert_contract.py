@@ -245,3 +245,49 @@ def test_member_and_joint_acceptance_are_properties_of_the_declared_output():
         check = criterion.model_copy(update={"requires": (dep,)})
         with pytest.raises(ValueError, match=msg):
             Method.model_validate({**m.model_dump(), "checks": (check,)})
+
+
+def test_requested_edition_read_format_and_coverage_cannot_be_guessed():
+    from app.domain.method_contract.model import ReadingPolicy
+
+    p = port("report")
+    need = ReadingPolicy(
+        kind="annual",
+        modes=("latest",),
+        formats=("original", "rows"),
+        source="issuer",
+        max_age_seconds=60,
+        initial_only=True,
+    )
+
+    def item(policy):
+        return p.model_copy(
+            update={
+                "meaning": Meaning(
+                    terms=p.meaning.terms, evidence=("annual",), reading=policy
+                )
+            }
+        )
+
+    rules = Semantics(Vocabulary(revision="demo", terms=p.meaning.terms), "research")
+    for update in (
+        {"formats": ("original",)},
+        {"max_age_seconds": 61},
+        {"source": "other"},
+        {"initial_only": False},
+        {"modes": ("as_of",), "max_age_seconds": None},
+    ):
+        changed = ReadingPolicy.model_validate({**need.model_dump(), **update})
+        assert rules.check(item(changed), item(need)).reason == "knowledge_use"
+    assert rules.check(
+        item(need.model_copy(update={"max_age_seconds": 45})), item(need)
+    ).direct
+    assert rules.check(item(None), item(need)).reason == "knowledge_use"
+    with pytest.raises(ValueError, match="freshness"):
+        ReadingPolicy(kind="annual", modes=("latest",), formats=("original",))
+    with pytest.raises(ValueError, match="citation"):
+        Meaning(terms=p.meaning.terms, reading=need)
+    with pytest.raises(ValueError, match="together"):
+        ReadingPolicy(
+            kind="annual", modes=("fixed",), formats=("original",), fixed_revision="v2"
+        )
