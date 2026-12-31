@@ -13,9 +13,26 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from app.infrastructure.external.knowbase_client import KnowbaseClient, _segment
+from app.application.classification_replica import Pending, check_research
+from app.domain.classification import IndustryPin
+from app.infrastructure.external.classification_sync import classification_client
+from app.infrastructure.external.knowbase_client import (
+    KnowbaseClient,
+    KnowbaseRefused,
+    _segment,
+)
 
 CONTRACT = "data-request/v1"
+
+
+async def check_needs(needs: list[dict]) -> None:
+    pins = (IndustryPin.model_validate(n) for n in needs)
+    try:
+        await check_research(classification_client(), pins)
+    except Pending as exc:
+        raise KnowbaseRefused(503, "classification_pending") from exc
+    except ValueError as exc:
+        raise KnowbaseRefused(409, "classification_changed") from exc
 
 
 class KnowbaseDataV2(KnowbaseClient):
@@ -31,6 +48,7 @@ class KnowbaseDataV2(KnowbaseClient):
         needs: list[dict[str, Any]],
         task_ref: str,
     ) -> dict[str, Any]:
+        await check_needs(needs)
         _, body, _ = await self._send(
             "POST",
             "/resolutions",
@@ -54,6 +72,7 @@ class KnowbaseDataV2(KnowbaseClient):
     async def revise_needs(
         self, user_token: str, resolution_id: str, needs: list[dict[str, Any]]
     ) -> dict[str, Any]:
+        await check_needs(needs)
         _, body, _ = await self._send(
             "PUT",
             f"/resolutions/{_segment(resolution_id)}/needs",

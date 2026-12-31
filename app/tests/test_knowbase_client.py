@@ -265,3 +265,22 @@ async def test_delivery_process_checks_material_and_version(monkeypatch, patch):
     )
     with pytest.raises(BadGatewayError):
         await svc.consent_platform("fixture", kind="review", ref="one", items=[entry])
+
+
+async def test_industry_unavailable_preserves_draft_before_sending(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.infrastructure.external import knowbase_data_v2 as api
+
+    client = KnowbaseDataV2()
+    send = AsyncMock()
+    monkeypatch.setattr(client, "_send", send)
+    monkeypatch.setattr(api, "classification_client", lambda: None)
+    with pytest.raises(KnowbaseRefused) as failure:
+        await client.revise_needs(
+            "token",
+            "resolution",
+            [{"industry": "ind_0021", "classification_revision": 3}],
+        )
+    assert failure.value.code == "classification_pending"
+    send.assert_not_called()
