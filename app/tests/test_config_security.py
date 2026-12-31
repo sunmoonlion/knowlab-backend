@@ -107,14 +107,13 @@ def test_redirect_paths_and_origins_are_exact() -> None:
 def test_web_return_to_allowlist_and_admin_root_policy_are_explicit() -> None:
     settings = production_settings()
     assert settings.browser_profile("admin").allowed_return_paths == ("/",)
-    # 首页、登录页与 web端各栏、名称页（SDD 0046 第六节），两种语言
     pages = (
         "dashboard",
         "resume",
         "login",
         "studio",
         "methods",
-        "knowledge",
+        "authorizations",
         "toolkit",
     )
     assert settings.browser_profile("web").allowed_return_paths == tuple(

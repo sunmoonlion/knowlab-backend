@@ -124,6 +124,30 @@ def settings() -> Settings:
     )
 
 
+@pytest.mark.parametrize("locale", ["zh-CN", "en"])
+@pytest.mark.parametrize(
+    "page", ["knowledge", "authorizations/00000000-0000-4000-8000-000000000001"]
+)
+@pytest.mark.asyncio
+async def test_web_login_returns_to_current_authorization_but_not_retired_library(
+    monkeypatch: pytest.MonkeyPatch, locale: str, page: str
+) -> None:
+    redis = FakeRedis()
+    monkeypatch.setattr(
+        session_store_module, "get_redis", lambda: FakeRedisHolder(redis)
+    )
+    web = build(StubAuthService, "web", settings())
+    target = f"/{locale}/{page}"
+    start = await web.begin_login(target)
+    state = parse_qs(urlsplit(start.authorization_url).query)["state"][0]
+    _, destination = await web.complete_login(
+        code="code", state=state, transaction_id=start.transaction_id
+    )
+    assert destination == (
+        web.profile.default_return_to if page == "knowledge" else target
+    )
+
+
 @pytest.mark.asyncio
 async def test_surface_transaction_and_session_namespaces_cannot_cross(
     monkeypatch: pytest.MonkeyPatch,
