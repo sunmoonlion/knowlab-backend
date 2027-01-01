@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.errors.exceptions import (
     ForbiddenError,
     NotFoundError,
+    ServiceUnavailableError,
 )
 from app.application.ports.knowbots import DraftRecord
 from app.application.services.formal_methods import FormalMethodService
@@ -131,7 +132,11 @@ from app.domain.knowbots.test_run import AuthorPermissionDecision
 from app.domain.knowbots.workdraft import STEP_ID, MethodTemplate
 from app.domain.security import Principal
 from app.domain.security.staff_policy import PAGES
-from app.infrastructure.external.author_method import ClassifyVersion, classification
+from app.infrastructure.external.author_method import (
+    ClassifyVersion,
+    classification,
+    specialty_options,
+)
 from app.infrastructure.external.lab_relationship import check_lab_relationship
 from app.infrastructure.repositories.knowbots import SqlKnowlabRepository
 from app.infrastructure.security.staff import check_case
@@ -1552,6 +1557,21 @@ async def directory_shared_tools(
             principal.subject, None, after=str(after) if after else None
         )
     )
+
+
+@web_router.get("/method-drafts/{method_id}/specialties")
+async def draft_specialties(
+    principal: User,
+    method_id: ItemId,
+    revision: Annotated[int, Query(ge=0)],
+    drafts: MethodDrafts,
+) -> JSONResponse:
+    """Read active vocabulary for the author's program editor and draft selectors."""
+    await drafts.page(principal.subject, method_id, revision, None)
+    options = await specialty_options()
+    if options is None:
+        raise ServiceUnavailableError(code="classification_unavailable")
+    return _ok(options)
 
 
 @web_router.get("/method-drafts/{method_id}/resources")

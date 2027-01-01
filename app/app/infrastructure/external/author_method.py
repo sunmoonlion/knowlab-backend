@@ -132,11 +132,11 @@ async def classification(
     }
     # Reading a past receipt must not depend on today's vocabulary.
     if operation is None:
-        result["vocabulary"] = await _options()
+        result["vocabulary"] = await specialty_options()
     return result
 
 
-async def _options() -> dict[str, JsonValue] | None:
+async def specialty_options() -> dict[str, JsonValue] | None:
     client = classification_client()
     if not client:
         return None

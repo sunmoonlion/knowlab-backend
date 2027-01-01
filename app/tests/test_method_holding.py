@@ -170,7 +170,7 @@ async def test_author_classification_recovers_exact_receipt_without_a_second_wri
     monkeypatch.setattr(client, "service_relation", lambda *args: object())
     monkeypatch.setattr(client, "ServiceClient", lambda *args, **kwargs: service_client)
     options = AsyncMock(return_value=None)
-    monkeypatch.setattr(client, "_options", options)
+    monkeypatch.setattr(client, "specialty_options", options)
     service_client.request.side_effect = [
         TimeoutError(),
         (200, {**answer, "operation": str(uuid4())}),
