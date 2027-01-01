@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -260,7 +261,7 @@ ItemId = Annotated[str, Path(max_length=64)]
 VersionNo = Annotated[int, Path(ge=1, le=100000)]
 
 
-def _ok(body: dict[str, Any], status_code: int = 200) -> JSONResponse:
+def _ok(body: Mapping[str, object], status_code: int = 200) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
         content={"contract_version": CONTRACT_VERSION, **body},

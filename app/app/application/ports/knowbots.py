@@ -8,7 +8,9 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Any, Protocol, TypedDict
+
+from pydantic import ConfigDict, JsonValue, with_config
 
 from app.application.ports.workshop_editor import ToolCandidates
 from app.domain.classification import Filter
@@ -975,6 +977,18 @@ class KnowlabRepository(ToolCandidates, Protocol):
         ...
 
 
+@with_config(ConfigDict(extra="forbid"))
+class SpecialtyMatch(TypedDict):
+    paths: list[str]
+    suggestions: list[str]
+
+
+class SourceCatalog(TypedDict):
+    items: list[dict[str, JsonValue]]
+    labels: list[dict[str, str | bool] | None]
+    specialty_matches: dict[str, SpecialtyMatch] | None
+
+
 class RuntimeTestClient(Protocol):
     """调登记的运行方跑测试（契约 knowbot-test-run/v1）。
 
@@ -1041,7 +1055,7 @@ class RuntimeTestClient(Protocol):
 
     async def formal_method_sources(
         self, runtime: str, subject: str, classification: Filter | None
-    ) -> dict[str, Any]: ...
+    ) -> SourceCatalog: ...
 
     async def program_samples(
         self, runtime: str, subject: str, query: SampleQuery

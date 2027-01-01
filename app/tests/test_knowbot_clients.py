@@ -193,6 +193,8 @@ async def test_installed_skill_title_is_display_only():
     for invalid_matches in (
         None,
         {"0": ["服务行业"]},
+        {"0": {"paths": ["服务行业"]}},
+        {"0": {"suggestions": ["服务行业"]}},
         {"01": {"paths": [], "suggestions": []}},
         {"1": {"paths": [], "suggestions": []}},
         {"0": {"paths": [0], "suggestions": []}},

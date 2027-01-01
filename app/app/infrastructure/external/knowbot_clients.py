@@ -25,6 +25,7 @@ from app.application.errors.exceptions import (
     ConcurrencyConflictError,
     ServiceUnavailableError,
 )
+from app.application.ports.knowbots import SourceCatalog, SpecialtyMatch
 from app.domain.classification import Filter
 from app.domain.knowbots.formal_method_admission import (
     FormalMethodSource,
@@ -281,7 +282,7 @@ class RuntimeTestClients:
 
     async def formal_method_sources(
         self, runtime: str, subject: str, classification: Filter | None
-    ) -> dict[str, Any]:
+    ) -> SourceCatalog:
         status, body = await self._client(runtime).request(
             "POST",
             f"{USERS}/{quote(subject, safe='')}/formal-method-sources",
@@ -317,9 +318,9 @@ class RuntimeTestClients:
                 if matches is not None:
                     raise ValueError("Unexpected match list")
             else:
-                checked = _MATCHES.validate_python(matches, strict=True)
-                for index, match in checked.items():
-                    paths = match.paths + match.suggestions
+                matches = _MATCHES.validate_python(matches, strict=True)
+                for index, match in matches.items():
+                    paths = match["paths"] + match["suggestions"]
                     if (
                         not index.isascii()
                         or not index.isdecimal()
@@ -331,8 +332,7 @@ class RuntimeTestClients:
                         or len(set(paths)) != len(paths)
                     ):
                         raise ValueError("Invalid specialty match")
-                matches = _MATCHES.dump_python(checked, mode="json")
-            labels = []
+            labels: list[dict[str, str | bool] | None] = []
             programs = _ProgramCatalog()
             for item, raw in zip(items, body["labels"], strict=True):
                 if item.kind == "registered_script":
@@ -832,13 +832,7 @@ class KnowmartDeliveryClient:
         )
 
 
-class _SpecialtyMatch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    paths: list[str]
-    suggestions: list[str]
-
-
-_MATCHES = TypeAdapter(dict[str, _SpecialtyMatch])
+_MATCHES = TypeAdapter(dict[str, SpecialtyMatch])
 
 
 class _ResourceText(BaseModel):

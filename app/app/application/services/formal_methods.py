@@ -21,6 +21,7 @@ from app.application.ports.knowbots import (
     KnowlabRepository,
     MethodVersionRecord,
     RuntimeTestClient,
+    SourceCatalog,
 )
 from app.application.services.knowbot_service import parse_id
 from app.application.services.knowbot_workdraft import (
@@ -176,6 +177,10 @@ def frozen_payload(frozen: MethodVersionRecord) -> FrozenFormalMethod:
             "visibility": frozen.provenance["visibility"],
         }
     )
+
+
+class ToolResources(SourceCatalog):
+    operations: dict[str, str]
 
 
 class FormalMethodService:
@@ -375,7 +380,7 @@ class FormalMethodService:
 
     async def tool_resources(
         self, owner: str, method_id: str, revision: int, classification: Filter | None
-    ) -> dict[str, Any]:
+    ) -> ToolResources:
         catalog, _ = await self._reviewed_resources(
             owner, method_id, revision, classification
         )
@@ -412,7 +417,7 @@ class FormalMethodService:
 
     async def _reviewed_resources(
         self, owner: str, method_id: str, revision: int, classification: Filter | None
-    ) -> tuple[dict[str, Any], MethodDraftV2]:
+    ) -> tuple[SourceCatalog, MethodDraftV2]:
         from app.application.services.method_drafts import MethodDraftService
 
         drafts = MethodDraftService(self.repo)
@@ -598,7 +603,7 @@ class FormalMethodService:
     def _resource_version(
         implementation: object,
         installation: tuple[UUID, int] | None,
-        catalog: dict[str, Any],
+        catalog: SourceCatalog,
     ) -> FormalMethodSource:
         try:
             requested = ImplementationRef.model_validate(implementation)
