@@ -15,6 +15,7 @@ from app.application.ports.knowbots import MethodVersionRecord
 from app.application.services.formal_methods import admitted_definition, frozen_payload
 from app.domain.knowbots.formal_method_admission import FreezeFormalMethod
 from app.domain.method_classification import AuthorEdit, AuthorView, ClassificationEdit
+from app.domain.specialty_display import vocabulary
 from app.infrastructure.external.classification_sync import classification_client
 from app.infrastructure.external.method_holding import (
     Digest,
@@ -143,13 +144,4 @@ async def _options() -> dict[str, JsonValue] | None:
         current = await client.refresh()
     except (AppException, Pending, ValueError, OSError):
         return None
-    fields = {"label", "code", "active", "parent", "industry"}
-    return {
-        "classification_revision": current.revision,
-        "industries": [
-            n.model_dump(include=fields) for n in current.definition.industries
-        ],
-        "specialties": [
-            n.model_dump(include=fields) for n in current.definition.specialties
-        ],
-    }
+    return vocabulary(current)
