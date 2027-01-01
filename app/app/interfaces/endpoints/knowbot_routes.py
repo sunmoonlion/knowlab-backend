@@ -131,6 +131,7 @@ from app.domain.knowbots.test_run import AuthorPermissionDecision
 from app.domain.knowbots.workdraft import STEP_ID, MethodTemplate
 from app.domain.security import Principal
 from app.domain.security.staff_policy import PAGES
+from app.infrastructure.external.author_method import ClassifyVersion, classification
 from app.infrastructure.external.lab_relationship import check_lab_relationship
 from app.infrastructure.repositories.knowbots import SqlKnowlabRepository
 from app.infrastructure.security.staff import check_case
@@ -1762,6 +1763,32 @@ async def formal_version(
     return _ok(
         method_version_view(await methods.get(principal.subject, method_id, version))
     )
+
+
+@web_router.get("/method-units/{method_id}/formal-versions/{version}/classification")
+async def version_classification(
+    principal: User,
+    methods: FormalMethods,
+    method_id: ItemId,
+    version: Annotated[int, Path(ge=1, le=999999)],
+    operation: UUID | None = None,
+) -> JSONResponse:
+    """作者从已持有版本详情查目录归属，或按原操作号查回。"""
+    record = await methods.get(principal.subject, method_id, version)
+    return _ok(await classification(record, operation=operation))
+
+
+@web_router.post("/method-units/{method_id}/formal-versions/{version}/classification")
+async def edit_version_classification(
+    principal: User,
+    methods: FormalMethods,
+    method_id: ItemId,
+    version: Annotated[int, Path(ge=1, le=999999)],
+    change: ClassifyVersion,
+) -> JSONResponse:
+    """只授权作者维护该版的目录描述，不触发开稿或冻结。"""
+    record = await methods.get(principal.subject, method_id, version)
+    return _ok(await classification(record, change=change))
 
 
 @web_router.get("/method-units/{method_id}/formal-versions/{version}/working-copy")
