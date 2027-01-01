@@ -16,6 +16,7 @@ from app.application.services.knowbot_proposals import KnowbotProposalService
 from app.application.services.knowbot_questions import KnowbotQuestionService
 from app.application.services.knowbot_service import KnowbotCreationService
 from app.application.services.knowbot_workdraft import KnowbotWorkdraftService
+from app.domain.classification import Filter
 from app.domain.knowbots.drafts import KnowbotRequestIn
 from app.domain.knowbots.incubation import IncubationResultV1
 from app.interfaces.endpoints import knowbot_routes
@@ -146,8 +147,12 @@ async def test_method_directory_uses_logged_in_owner_before_and_during_incubatio
     own = await drafts.create(OWNER, tool)
     other = await drafts.create("another-owner", tool)
     expert = await drafts.create(OWNER, CreateMethodDraftIn(title="Expert"))
-    resources = "/api/web/v1/method-drafts/{method_id}/resources?revision={revision}"
+    resources = "/api/web/v1/method-drafts/{method_id}/resources"
     url = resources.format(**own)
+    query = {
+        "revision": own["revision"],
+        "classification": {"revision": 3, "choices": [{"services": ["ind_0021"]}]},
+    }
     sources = AsyncMock(return_value={"items": []})
     tools = AsyncMock(return_value={"items": [], "next": None})
     monkeypatch.setattr(svc.runtimes, "formal_method_sources", sources, raising=False)
@@ -157,9 +162,18 @@ async def test_method_directory_uses_logged_in_owner_before_and_during_incubatio
     )
     async with client() as c:
         home = "/api/web/v1/method-directory"
-        assert (await c.get(url)).status_code == 401
+        assert (await c.post(url, headers=WEB, json=query)).status_code == 401
         c.cookies.set(WEB_SID, "member")
         draft = f"/api/web/v1/knowbot-requests/{request.id}"
+        legacy = url + "?revision=" + str(own["revision"])
+        assert (await c.get(legacy)).status_code == 405
+        assert (await c.post(legacy, headers=WEB, json=query)).status_code == 400
+        assert (await c.post(url, json=query)).status_code == 403
+        research = {
+            **query,
+            "classification": dict(revision=3, choices=[dict(industry="ind_0021")]),
+        }
+        assert (await c.post(url, headers=WEB, json=research)).status_code == 400
         assert (await c.get(home + "/sources")).status_code == 404
         assert (await c.get(draft + "/formal-method-sources")).status_code == 404
         for kind in ("script", "instruction"):
@@ -170,19 +184,31 @@ async def test_method_directory_uses_logged_in_owner_before_and_during_incubatio
             )
             assert rejected.status_code == 404
         for row in (other, expert):
-            assert (await c.get(resources.format(**row))).status_code == 404
+            assert (
+                await c.post(
+                    resources.format(**row),
+                    headers=WEB,
+                    json={**query, "revision": row["revision"]},
+                )
+            ).status_code == 404
         stale = {**own, "revision": own["revision"] + 1}
-        assert (await c.get(resources.format(**stale))).status_code == 409
+        assert (
+            await c.post(
+                url, headers=WEB, json={**query, "revision": stale["revision"]}
+            )
+        ).status_code == 409
         sources.assert_not_awaited()
-        assert (await c.get(url)).status_code == 200
-        sources.assert_awaited_once_with("knowbench", OWNER)
+        assert (await c.post(url, headers=WEB, json=query)).status_code == 200
+        sources.assert_awaited_once_with(
+            "knowbench", OWNER, Filter.model_validate(query["classification"])
+        )
 
         async def retire_during_lookup(*args):
             await drafts.delete(OWNER, own["method_id"], own["revision"])
             return {"items": []}
 
         sources.side_effect = retire_during_lookup
-        assert (await c.get(url)).status_code == 404
+        assert (await c.post(url, headers=WEB, json=query)).status_code == 404
         for url in (home + "/shared-tools", draft + "/incubation-tools"):
             assert (await c.get(url)).status_code == 200
             tools.assert_awaited_with(

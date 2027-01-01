@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from app.application.errors.exceptions import (
     BadGatewayError,
@@ -25,6 +25,7 @@ from app.application.errors.exceptions import (
     ConcurrencyConflictError,
     ServiceUnavailableError,
 )
+from app.domain.classification import Filter
 from app.domain.knowbots.formal_method_admission import (
     FormalMethodSource,
     OperationInterface,
@@ -278,14 +279,29 @@ class RuntimeTestClients:
             raise BadGatewayError("Unverified runtime planning capabilities")
         return {"digest": fingerprint, "patterns": body["patterns"], **features}
 
-    async def formal_method_sources(self, runtime: str, subject: str) -> dict[str, Any]:
-        _, body = await self._client(runtime).request(
-            "GET", f"{USERS}/{quote(subject, safe='')}/formal-method-sources"
+    async def formal_method_sources(
+        self, runtime: str, subject: str, classification: Filter | None
+    ) -> dict[str, Any]:
+        status, body = await self._client(runtime).request(
+            "POST",
+            f"{USERS}/{quote(subject, safe='')}/formal-method-sources",
+            json={
+                "classification": classification.model_dump(mode="json")
+                if classification
+                else None
+            },
+            accept=(400, 409, 422),
         )
+        if status == 409:
+            raise ConcurrencyConflictError(
+                "Refresh classification", code="method_resource_changed"
+            )
+        if status in (400, 422):
+            raise BadRequestError("Invalid service specialty", code="invalid_specialty")
         try:
             if (
                 not isinstance(body, dict)
-                or set(body) != {"items", "labels"}
+                or set(body) != {"items", "labels", "specialty_matches"}
                 or not isinstance(body["items"], list)
                 or not isinstance(body["labels"], list)
                 or len(body["labels"]) != len(body["items"])
@@ -296,6 +312,24 @@ class RuntimeTestClients:
                 raise ValueError("Standalone instructions are not selectable resources")
             if any(item.lookup and item.asset_id is not None for item in items):
                 raise ValueError("Lookup catalog contains a private installation")
+            matches = body["specialty_matches"]
+            if classification is None:
+                if matches is not None:
+                    raise ValueError("Unexpected match list")
+            else:
+                matches = _MATCHES.validate_python(matches, strict=True)
+                for index, paths in matches.items():
+                    if (
+                        not index.isascii()
+                        or not index.isdecimal()
+                        or str(int(index)) != index
+                        or int(index) >= len(items)
+                        or items[int(index)].kind
+                        not in ("registered_script", "skill_instruction", "mcp")
+                        or any(not p.strip() for p in paths)
+                        or len(set(paths)) != len(paths)
+                    ):
+                        raise ValueError("Invalid specialty match")
             labels = []
             programs = _ProgramCatalog()
             for item, raw in zip(items, body["labels"], strict=True):
@@ -315,6 +349,7 @@ class RuntimeTestClients:
             return {
                 "items": [item.model_dump(mode="json") for item in items],
                 "labels": labels,
+                "specialty_matches": matches,
             }
         except (ValueError, TypeError) as exc:
             raise BadGatewayError(
@@ -793,6 +828,9 @@ class KnowmartDeliveryClient:
             f"/owners/{owner}/sources/{ref}/unlisted/{number}",
             json={"outcome": outcome},
         )
+
+
+_MATCHES = TypeAdapter(dict[str, list[str]])
 
 
 class _ResourceText(BaseModel):

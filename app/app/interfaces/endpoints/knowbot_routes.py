@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.errors.exceptions import (
+    BadRequestError,
     ForbiddenError,
     NotFoundError,
     ServiceUnavailableError,
@@ -96,6 +97,7 @@ from app.bootstrap.knowbots import (
     knowbot_workdraft_service,
     method_draft_service,
 )
+from app.domain.classification import Filter
 from app.domain.knowbots.delivery import (
     CATEGORY_CODES,
     DeliveryReviewIn,
@@ -1574,14 +1576,30 @@ async def draft_specialties(
     return _ok(options)
 
 
-@web_router.get("/method-drafts/{method_id}/resources")
+class ToolResourceQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=0, strict=True)
+    classification: Filter | None
+
+
+@web_router.post("/method-drafts/{method_id}/resources")
 async def tool_resources(
     principal: User,
     methods: FormalMethods,
     method_id: ItemId,
-    revision: Annotated[int, Query(ge=0)],
+    body: ToolResourceQuery,
+    request: Request,
 ) -> JSONResponse:
-    return _ok(await methods.tool_resources(principal.subject, method_id, revision))
+    """Tool step 3 compares sources. A save checks the full catalog."""
+    if request.query_params or (
+        body.classification and any(g.industry for g in body.classification.choices)
+    ):
+        raise BadRequestError("Invalid tool filters", code="invalid_specialty")
+    return _ok(
+        await methods.tool_resources(
+            principal.subject, method_id, body.revision, body.classification
+        )
+    )
 
 
 @web_router.get("/method-drafts/{method_id}/resources/operations/{reference}")

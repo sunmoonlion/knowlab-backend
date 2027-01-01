@@ -179,7 +179,7 @@ class SelectionService:
                 continue
             remaining_bytes -= size
             catalog[f"m{index}"] = entry
-        sources = await self.runtimes.formal_method_sources(runtime, owner)
+        sources = await self.runtimes.formal_method_sources(runtime, owner, None)
         instructions = [
             instruction_pin(row)
             for row in sources["items"]
@@ -406,7 +406,9 @@ class SelectionService:
                 raise BadRequestError(
                     "A direct instruction requires one step", code="selection_graph"
                 )
-            sources = await self.runtimes.formal_method_sources(request.runtime, owner)
+            sources = await self.runtimes.formal_method_sources(
+                request.runtime, owner, None
+            )
             source = next(
                 (
                     s

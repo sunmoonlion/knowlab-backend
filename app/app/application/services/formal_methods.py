@@ -27,6 +27,7 @@ from app.application.services.knowbot_workdraft import (
     KnowbotWorkdraftService,
     parse_body,
 )
+from app.domain.classification import Filter
 from app.domain.knowbots.delivery import output_findings
 from app.domain.knowbots.formal_method import (
     FormalMethodDefinition,
@@ -373,9 +374,11 @@ class FormalMethodService:
         return await self.runtimes.planning_capabilities(request.runtime)
 
     async def tool_resources(
-        self, owner: str, method_id: str, revision: int
+        self, owner: str, method_id: str, revision: int, classification: Filter | None
     ) -> dict[str, Any]:
-        catalog, _ = await self._reviewed_resources(owner, method_id, revision)
+        catalog, _ = await self._reviewed_resources(
+            owner, method_id, revision, classification
+        )
         return {
             **catalog,
             "operations": {
@@ -408,13 +411,15 @@ class FormalMethodService:
         }
 
     async def _reviewed_resources(
-        self, owner: str, method_id: str, revision: int
+        self, owner: str, method_id: str, revision: int, classification: Filter | None
     ) -> tuple[dict[str, Any], MethodDraftV2]:
         from app.application.services.method_drafts import MethodDraftService
 
         drafts = MethodDraftService(self.repo)
         await drafts.check_page(owner, method_id, revision, "tool")
-        catalog = await self.runtimes.formal_method_sources("knowbench", owner)
+        catalog = await self.runtimes.formal_method_sources(
+            "knowbench", owner, classification
+        )
         prior = await drafts.check_page(owner, method_id, revision, "tool")
         return catalog, prior
 
@@ -496,7 +501,7 @@ class FormalMethodService:
                 )
             if procedure.get("kind") == "direct":
                 catalog, prior = await self._reviewed_resources(
-                    owner, method_id, body.revision
+                    owner, method_id, body.revision, None
                 )
                 source = self._resource_version(
                     procedure.get("implementation"), body.installation, catalog

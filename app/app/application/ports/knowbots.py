@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from app.application.ports.workshop_editor import ToolCandidates
+from app.domain.classification import Filter
 from app.domain.knowbots.formal_method_admission import OperationInterface
 from app.domain.knowbots.incubation import IncubationRequestV1, IncubationResultV1
 from app.domain.knowbots.managed_capabilities_generated import (
@@ -1039,7 +1040,7 @@ class RuntimeTestClient(Protocol):
     async def planning_capabilities(self, runtime: str) -> dict[str, Any]: ...
 
     async def formal_method_sources(
-        self, runtime: str, subject: str
+        self, runtime: str, subject: str, classification: Filter | None
     ) -> dict[str, Any]: ...
 
     async def program_samples(

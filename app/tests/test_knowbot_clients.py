@@ -12,6 +12,7 @@ from app.application.errors.exceptions import (
     BadRequestError,
     ServiceUnavailableError,
 )
+from app.domain.classification import Filter
 from app.domain.knowbots.test_run import CONTRACT, RunRequestV1, TrialPermissionDecision
 from app.infrastructure.external.knowbot_clients import (
     KnowbenchIncubationClient,
@@ -113,14 +114,18 @@ async def test_program_recommendation_is_unique_presentation_only():
     client = RuntimeTestClients(
         KNOWBENCH,
         oidc_client=FakeOidc(),
-        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=data)),
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={**data, "specialty_matches": None})
+        ),
     )
-    result = await client.formal_method_sources("knowbench", "author")
+    result = await client.formal_method_sources("knowbench", "author", None)
     assert result["labels"] == data["labels"]
     assert "recommended" not in result["items"][0]
     data["items"] = [{**source, "entry": "cli"}, {**source, "entry": "function:run"}]
     data["labels"] = [label, label]
-    assert (await client.formal_method_sources("knowbench", "author"))["labels"] == [
+    assert (await client.formal_method_sources("knowbench", "author", None))[
+        "labels"
+    ] == [
         label,
         label,
     ]
@@ -131,16 +136,16 @@ async def test_program_recommendation_is_unique_presentation_only():
     ):
         data["items"][1] = collision
         with pytest.raises(BadGatewayError):
-            await client.formal_method_sources("knowbench", "author")
+            await client.formal_method_sources("knowbench", "author", None)
     data["items"][1] = {**source, "entry": "function:run"}
     data["labels"][1] = {**label, "recommended": False}
     with pytest.raises(BadGatewayError):
-        await client.formal_method_sources("knowbench", "author")
+        await client.formal_method_sources("knowbench", "author", None)
     data["items"][1] = {**source, "version": "2"}
     for invalid in (None, label, {**label, "recommended": 0}):
         data["labels"][1] = invalid
         with pytest.raises(BadGatewayError):
-            await client.formal_method_sources("knowbench", "author")
+            await client.formal_method_sources("knowbench", "author", None)
 
 
 @pytest.mark.asyncio
@@ -161,14 +166,47 @@ async def test_installed_skill_title_is_display_only():
     client = RuntimeTestClients(
         KNOWBENCH,
         oidc_client=FakeOidc(),
-        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=data)),
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={**data, "specialty_matches": None})
+        ),
     )
-    result = await client.formal_method_sources("knowbench", "author")
+    criterion = Filter.model_validate(
+        dict(revision=3, choices=[dict(services=["ind_0021"])])
+    )
+    match: object = {"0": ["服务行业"]}
+
+    def reply(request: httpx.Request):
+        assert request.method == "POST" and request.url.path.endswith(
+            "/users/author/formal-method-sources"
+        )
+        assert json.loads(request.content) == {
+            "classification": criterion.model_dump(mode="json")
+        }
+        return httpx.Response(200, json={**data, "specialty_matches": match})
+
+    filtered = RuntimeTestClients(
+        KNOWBENCH, oidc_client=FakeOidc(), transport=httpx.MockTransport(reply)
+    )
+    assert (await filtered.formal_method_sources("knowbench", "author", criterion))[
+        "specialty_matches"
+    ] == match
+    for invalid_matches in (
+        None,
+        {"01": []},
+        {"1": []},
+        {"0": [0]},
+        {"0": ["   "]},
+        {"0": ["重复", "重复"]},
+    ):
+        match = invalid_matches
+        with pytest.raises(BadGatewayError):
+            await filtered.formal_method_sources("knowbench", "author", criterion)
+    result = await client.formal_method_sources("knowbench", "author", None)
     assert result["labels"] == [label] and "title" not in result["items"][0]
     for bad in (None, {**label, "content": "private"}, {**label, "recommended": True}):
         data["labels"][0] = bad
         with pytest.raises(BadGatewayError):
-            await client.formal_method_sources("knowbench", "author")
+            await client.formal_method_sources("knowbench", "author", None)
 
 
 @pytest.mark.asyncio
