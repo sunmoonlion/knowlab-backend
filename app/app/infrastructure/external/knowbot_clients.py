@@ -317,8 +317,9 @@ class RuntimeTestClients:
                 if matches is not None:
                     raise ValueError("Unexpected match list")
             else:
-                matches = _MATCHES.validate_python(matches, strict=True)
-                for index, paths in matches.items():
+                checked = _MATCHES.validate_python(matches, strict=True)
+                for index, match in checked.items():
+                    paths = match.paths + match.suggestions
                     if (
                         not index.isascii()
                         or not index.isdecimal()
@@ -330,6 +331,7 @@ class RuntimeTestClients:
                         or len(set(paths)) != len(paths)
                     ):
                         raise ValueError("Invalid specialty match")
+                matches = _MATCHES.dump_python(checked, mode="json")
             labels = []
             programs = _ProgramCatalog()
             for item, raw in zip(items, body["labels"], strict=True):
@@ -830,7 +832,13 @@ class KnowmartDeliveryClient:
         )
 
 
-_MATCHES = TypeAdapter(dict[str, list[str]])
+class _SpecialtyMatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    paths: list[str]
+    suggestions: list[str]
+
+
+_MATCHES = TypeAdapter(dict[str, _SpecialtyMatch])
 
 
 class _ResourceText(BaseModel):

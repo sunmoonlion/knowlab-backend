@@ -173,7 +173,7 @@ async def test_installed_skill_title_is_display_only():
     criterion = Filter.model_validate(
         dict(revision=3, choices=[dict(services=["ind_0021"])])
     )
-    match: object = {"0": ["服务行业"]}
+    match: object = {"0": {"paths": ["服务行业"], "suggestions": ["银行 / 授信评估"]}}
 
     def reply(request: httpx.Request):
         assert request.method == "POST" and request.url.path.endswith(
@@ -192,11 +192,13 @@ async def test_installed_skill_title_is_display_only():
     ] == match
     for invalid_matches in (
         None,
-        {"01": []},
-        {"1": []},
-        {"0": [0]},
-        {"0": ["   "]},
-        {"0": ["重复", "重复"]},
+        {"0": ["服务行业"]},
+        {"01": {"paths": [], "suggestions": []}},
+        {"1": {"paths": [], "suggestions": []}},
+        {"0": {"paths": [0], "suggestions": []}},
+        {"0": {"paths": [], "suggestions": ["   "]}},
+        {"0": {"paths": ["重复"], "suggestions": ["重复"]}},
+        {"0": {"paths": [], "suggestions": [], "account": "hidden"}},
     ):
         match = invalid_matches
         with pytest.raises(BadGatewayError):
