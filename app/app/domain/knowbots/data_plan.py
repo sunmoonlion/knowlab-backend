@@ -28,7 +28,7 @@ PUBLIC_OWNER = "public:disclosure"
 
 _REASONS = {
     "not_shown": "在 knowbase 里还没放开给 knowlab",
-    "not_collectable": "采不来，要本人到 knowbase 上传",
+    "not_collectable": "当前条件下不能补采",
     "unusable": "这份资料不能用（已禁用或许可不允许）",
     "ambiguous": "有几份对得上，要选一份",
     "waiting": "正在取这一份",
