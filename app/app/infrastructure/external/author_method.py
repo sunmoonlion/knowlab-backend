@@ -144,4 +144,4 @@ async def _options() -> dict[str, JsonValue] | None:
         current = await client.refresh()
     except (AppException, Pending, ValueError, OSError):
         return None
-    return vocabulary(current)
+    return vocabulary(current).model_dump(mode="json")
