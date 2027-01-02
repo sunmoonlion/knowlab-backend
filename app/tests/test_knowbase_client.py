@@ -67,9 +67,23 @@ async def test_user_calls_carry_the_user_token():
 
 
 async def test_service_calls_use_their_own_relation_and_cache_the_token():
-    kb, seen, oidc = client(lambda r: httpx.Response(201, json={"grant_id": "g1"}))
+    kb, seen, oidc = client(
+        lambda r: httpx.Response(
+            201,
+            json={
+                "grant_id": "g1",
+                "ref": "t5:c1",
+                "reviewed": None,
+                "executor_app": "knowbench",
+                "process": "test",
+                "beneficiary": "alice",
+            },
+        )
+    )
     for _ in range(2):
-        await kb.case_grant(owner="alice", ref="t5:c1", items=[], ttl_seconds=600)
+        await kb.case_grant(
+            owner="alice", ref="t5:c1", items=[], ttl_seconds=600, reviewed=None
+        )
     await kb.refresh("alice", "r1")
     assert oidc.calls == ["knowbase:user-data-grant-test", "knowbase:user-data-read"]
     assert seen[0].headers["authorization"] == (
@@ -284,3 +298,51 @@ async def test_industry_unavailable_preserves_draft_before_sending(monkeypatch):
         )
     assert failure.value.code == "classification_pending"
     send.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "error", [None, "missing", "changed", "bad_type", "other", "empty", "wrong_process"]
+)
+async def test_reviewed_grant_receipt_belongs_to_this_request(error):
+    import json
+    from uuid import uuid4
+
+    from app.domain.edition_request import Reviewed
+
+    reviewed = Reviewed(resolution_id=uuid4(), revision=1)
+    expected = reviewed.model_dump(mode="json")
+    ref = "exact"
+    receipt = dict(
+        grant_id="g",
+        reviewed=expected,
+        ref=ref,
+        process="test",
+        executor_app="knowbench",
+        beneficiary="alice",
+    )
+    if error == "missing":
+        del receipt["reviewed"]
+    elif error == "changed":
+        receipt["reviewed"] = {**expected, "revision": 2}
+    elif error == "bad_type":
+        receipt["reviewed"] = {**expected, "revision": True}
+    elif error == "other":
+        receipt["ref"] = "wrong"
+    elif error == "empty":
+        receipt["grant_id"] = {}
+    elif error == "wrong_process":
+        receipt["process"] = "platform"
+    kb, seen, _ = client(lambda _: httpx.Response(201, json=receipt))
+    issue = kb.case_grant(
+        owner="alice", ref=ref, items=[], ttl_seconds=300, reviewed=reviewed
+    )
+    if error:
+        with pytest.raises(ServiceUnavailableError) as exc:
+            await issue
+        assert exc.value.code == "grant_unconfirmed"
+    else:
+        assert await issue == "g"
+    [request] = seen
+    assert request.method == "POST"
+    payload = json.loads(request.content)
+    assert payload["reviewed"] == expected

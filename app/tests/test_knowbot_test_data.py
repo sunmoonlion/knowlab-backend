@@ -58,6 +58,7 @@ PROPOSED = [
 
 def candidate(year: str) -> dict[str, Any]:
     return {
+        "finding": {"state": "satisfied", "mode": "fixed", "reason": "display"},
         "material_id": f"m-{year}",
         "version_no": 1,
         "sha256": SHA[year],
@@ -101,7 +102,11 @@ class FakeKnowbase:
                     "reason": None,
                 }
             )
-        return {"resolution_id": "res-1", "revision": self.revision, "items": items}
+        return {
+            "resolution_id": "b60b58cb-72e1-4df4-b8fe-6db5192dbba6",
+            "revision": self.revision,
+            "items": items,
+        }
 
     async def resolve(self, user_token, *, consumer, needs, task_ref):
         self.calls.append(("resolve", (consumer, task_ref)))
@@ -134,7 +139,13 @@ class FakeKnowbase:
         self.fetched, self.revision = True, self.revision + 1
         return self._latest()
 
-    async def case_grant(self, *, owner, ref, items, ttl_seconds):
+    async def case_grant(self, *, owner, ref, items, ttl_seconds, reviewed):
+        if reviewed:
+            assert reviewed.model_dump(mode="json") == {
+                "resolution_id": "b60b58cb-72e1-4df4-b8fe-6db5192dbba6",
+                "revision": self.revision,
+            }
+        self.calls.append(("reviewed", reviewed))
         self.calls.append(("grant", (owner, ref, copy.deepcopy(items))))
         return f"g-{sum(1 for c in self.calls if c[0] == 'grant')}"
 
@@ -246,6 +257,7 @@ async def test_the_author_confirms_what_step_zero_proposed(world) -> None:
     assert [i.material_id for i in answer.data.items] == ["m-2025", "m-2024"]
     [grant] = [c for c in kb.calls if c[0] == "grant"]
     assert grant[1][0] == OWNER
+    assert [c[1].revision for c in kb.calls if c[0] == "reviewed"] == [2]
     # knowbench reads with run_id:case_id, including after a data question.
     # A question-specific suffix creates a valid but unreachable grant.
     assert grant[1][1] == f"{test.run_id}:c1"
@@ -487,6 +499,11 @@ def test_one_document_preserves_each_requested_rendition_in_the_grant(readings):
                     "material_id": "m",
                     "version_no": 1,
                     "sha256": "a" * 64,
+                    "finding": {
+                        "state": "satisfied",
+                        "mode": "fixed",
+                        "reason": "display",
+                    },
                     "rendition_kind": r,
                     "rendition_no": 1,
                     "rendition_sha256": ("b" if r == "pages" else "c") * 64,

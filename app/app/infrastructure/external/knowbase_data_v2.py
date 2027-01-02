@@ -14,7 +14,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.application.classification_replica import Pending, check_research
+from app.application.errors.exceptions import ServiceUnavailableError
 from app.domain.classification import IndustryPin
+from app.domain.edition_request import Reviewed, grant_receipt
 from app.infrastructure.external.classification_sync import classification_client
 from app.infrastructure.external.knowbase_client import (
     KnowbaseClient,
@@ -124,8 +126,10 @@ class KnowbaseDataV2(KnowbaseClient):
         ref: str,
         items: list[dict[str, Any]],
         ttl_seconds: int,
+        reviewed: Reviewed | None,
     ) -> str:
         """这条用例的测试运行授权（读的一方是运行方 knowbench，不中途追加）。"""
+        expected = reviewed.model_dump(mode="json") if reviewed else None
         token = await self._service_token("user-data-grant-test")
         _, body, _ = await self._send(
             "POST",
@@ -133,13 +137,19 @@ class KnowbaseDataV2(KnowbaseClient):
             token,
             json={
                 "process": "test",
+                "reviewed": expected,
                 "beneficiary": owner,
                 "ref": ref,
                 "items": items,
                 "ttl_seconds": ttl_seconds,
             },
         )
-        return str(body["grant_id"])
+        receipt = grant_receipt(body, reviewed, ref, "test", owner)
+        if not receipt:
+            raise ServiceUnavailableError(
+                "Check the original test grant", code="grant_unconfirmed"
+            )
+        return receipt
 
     async def revoke_case_grant(self, grant_id: str) -> None:
         token = await self._service_token("user-data-grant-test")

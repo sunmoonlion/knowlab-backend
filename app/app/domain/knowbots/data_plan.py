@@ -21,12 +21,15 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.domain.edition_request import offered
 from app.domain.knowbots.data_request import DataRequest
 
 DISPLAY_REF = "app:knowlab"
 PUBLIC_OWNER = "public:disclosure"
 
 _REASONS = {
+    "awaiting_reading": "已有原件，请查看该版加工进度",
+    "unverified": "选版依据待核，请查看核验依据",
     "not_shown": "在 knowbase 里还没放开给 knowlab",
     "not_collectable": "当前条件下不能补采",
     "unusable": "这份资料不能用（已禁用或许可不允许）",
@@ -97,9 +100,19 @@ def plan(
             out.incomplete.append(f"{label}：你没要")
             continue
         status = str(item.get("status"))
-        chosen = _chosen(item, picks.get(ref))
+        chosen = offered(
+            status,
+            item.get("chosen") or [],
+            item.get("candidates") or [],
+            picks.get(ref),
+        )
         if chosen is None:
-            out.problems.append(f"{label}：换选的那一份不在候选里")
+            reason = (
+                "换选的那一份不在候选里或已失效"
+                if ref in picks and status not in ("unverified", "awaiting_reading")
+                else _REASONS.get(status, _REASONS["unverified"])
+            )
+            out.problems.append(f"{label}：{reason}")
             continue
         if status == "resolved" or (status == "ambiguous" and chosen):
             for candidate in chosen:
@@ -144,25 +157,6 @@ def _label(need: DataRequest, item: dict[str, Any]) -> str:
     if key.get("period_end"):
         parts.append(f"{key.get('period_start')}–{key.get('period_end')}")
     return " ".join(p for p in parts if p)
-
-
-def _chosen(
-    item: dict[str, Any], pick: dict[str, Any] | None
-) -> list[dict[str, Any]] | None:
-    chosen = list(item.get("chosen") or [])
-    if pick is None:
-        return chosen
-    pool = chosen + list(item.get("candidates") or [])
-    found = next(
-        (
-            c
-            for c in pool
-            if c.get("material_id") == pick.get("material_id")
-            and int(c.get("version_no") or 0) == int(pick.get("version_no") or 0)
-        ),
-        None,
-    )
-    return [found] if found is not None else None
 
 
 def _pin(c: dict[str, Any]) -> dict[str, Any]:

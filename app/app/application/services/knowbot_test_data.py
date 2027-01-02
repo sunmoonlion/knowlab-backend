@@ -38,6 +38,7 @@ from app.application.ports.knowbots import (
     TestRecord,
     TestSetRecord,
 )
+from app.domain.edition_request import Reviewed
 from app.domain.knowbots.data_plan import Plan, item_ref, plan
 from app.domain.knowbots.data_request import DataRequest
 from app.domain.knowbots.drafts import MANIFEST_SCHEMA, case_question_digest
@@ -79,7 +80,13 @@ class KnowbaseV2(Protocol):
     ) -> dict[str, Any]: ...
     async def refresh(self, subject: str, resolution_id: str) -> dict[str, Any]: ...
     async def case_grant(
-        self, *, owner: str, ref: str, items: list[dict[str, Any]], ttl_seconds: int
+        self,
+        *,
+        owner: str,
+        ref: str,
+        items: list[dict[str, Any]],
+        ttl_seconds: int,
+        reviewed: Reviewed | None,
     ) -> str: ...
     async def revoke_case_grant(self, grant_id: str) -> None: ...
 
@@ -335,11 +342,11 @@ class KnowbotTestData:
         latest: dict[str, Any],
         result: Plan,
     ) -> bool:
+        state["revision"] = int(latest["revision"])
         if not result.problems and not result.missing:
             return False
         state.update(
             status="proposed" if result.problems else "missing",
-            revision=int(latest["revision"]),
             missing=result.problems + result.missing,
             incomplete=[
                 message
@@ -471,6 +478,7 @@ class KnowbotTestData:
                     continue
                 grant_id = await self.knowbase.case_grant(
                     owner=request.owner_subject,
+                    reviewed=None,
                     ref=f"{run_id}:{case.get('case_id')}"[:255],
                     items=[
                         {
@@ -586,6 +594,10 @@ class KnowbotTestData:
                 # Same scope as with_test_set and the runtime's test_case_ref.
                 # The question id routes the answer, not the data authorization.
                 ref=_task_ref(test, q),
+                reviewed=Reviewed(
+                    resolution_id=uuid.UUID(state["resolution_id"]),
+                    revision=state["revision"],
+                ),
                 items=draft.grant_items,
                 ttl_seconds=grant_ttl(test, self.max_wait_seconds),
             )
